@@ -228,4 +228,5 @@ fn firmware_only_accepts_dotted_replies() {
     reply[1] = 255;
     assert!(parse_version(&reply).is_none());
 }
+pub mod actuation;
 pub mod profiles;

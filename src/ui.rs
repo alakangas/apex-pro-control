@@ -29,6 +29,13 @@ const PALETTE: [u32; 10] = [
 #[derive(Clone, Copy, PartialEq)]
 enum Action {
     Tab(usize),
+    Switch(usize),
+    SwitchGroup(bool),
+    Step(i8),
+    Track,
+    SetKeys,
+    UnsetKeys,
+    KeyUndo,
     Key(usize),
     Group(usize),
     Color(u32),
@@ -45,6 +52,8 @@ enum Action {
 }
 type Area = (i32, i32, i32, i32);
 struct App {
+    keys: actuation::Editor,
+    tracking: bool,
     tab: usize,
     colors: Colors,
     selected: [bool; 256],
@@ -61,6 +70,7 @@ struct App {
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
+        keys:actuation::Editor::new(),tracking:false,
         tab: 0,
         colors: [0x60baff; 256],
         selected: [true; 256],
@@ -194,14 +204,22 @@ impl App {
         self.button(
             p,
             (623, 80, 132, 38),
-            "Load design",
+            if self.tab == 2 {
+                "Load keys"
+            } else {
+                "Load design"
+            },
             Action::File(false),
             false,
         );
         self.button(
             p,
             (765, 80, 132, 38),
-            "Save design",
+            if self.tab == 2 {
+                "Save keys"
+            } else {
+                "Save design"
+            },
             Action::File(true),
             false,
         );
@@ -210,7 +228,7 @@ impl App {
             0 => self.lighting(p),
             1 => self.display(p),
             3 => self.profiles(p),
-            _ => self.guide(p),
+            _ => self.actuation(p),
         }
         p.fill((36, 575, 1008, 1), 0x344151, 0);
         p.label((36, 583, 1008, 40), &self.status, 16, DIM, false);
@@ -385,50 +403,127 @@ impl App {
             true,
         );
     }
-    fn guide(&mut self, p: &Paint) {
+    fn actuation(&mut self, p: &Paint) {
+        let n = self.keys.count();
+        let selection = if n == 1 {
+            let k = layout()
+                .into_iter()
+                .find(|k| self.keys.contains(k.id))
+                .unwrap();
+            let side = match k.id {
+                224..=227 => "Left ",
+                228 | 229 | 231 => "Right ",
+                _ => "",
+            };
+            format!("{side}{}", k.label)
+        } else {
+            format!("{n} keys")
+        };
+        p.label(
+            (36, 131, 660, 38),
+            "Primary actuation     /     Ctrl + click to select multiple keys",
+            18,
+            INK,
+            false,
+        );
         self.button(
             p,
-            (838, 496, 206, 43),
-            "Read firmware",
-            Action::Firmware,
+            (740, 132, 90, 35),
+            "All 62",
+            Action::SwitchGroup(false),
             false,
         );
-        let (title, rows) = {
-            (
-                "Adjust actuation on the keyboard",
-                [
-                    ("01", "Hold the button below the OLED for four seconds."),
-                    (
-                        "02",
-                        "Scroll to Actuation, press the roller and choose a level.",
-                    ),
-                    (
-                        "SS + T",
-                        "Toggle Rapid Trigger. Check the lightning icon on the OLED.",
-                    ),
-                    (
-                        "SS + Q",
-                        "Toggle Rapid Tap for the key pairs already configured.",
-                    ),
-                ],
-            )
-        };
-        p.fill((36, 158, 1008, 320), PANEL, 20);
-        p.label((72, 180, 900, 48), title, 25, INK, false);
-        for (i, (a, b)) in rows.iter().enumerate() {
-            let y = 245 + i as i32 * 52;
-            p.label((72, y, 95, 40), a, 17, MINT, false);
-            p.label((170, y, 840, 40), b, 18, INK, false);
+        self.button(
+            p,
+            (842, 132, 90, 35),
+            "WASD",
+            Action::SwitchGroup(true),
+            false,
+        );
+        self.button(p, (944, 132, 100, 35), "Undo", Action::KeyUndo, false);
+        p.fill((36, 179, 690, 337), PANEL, 18);
+        for k in layout().into_iter().filter(|k| actuation::adjustable(k.id)) {
+            let a = (
+                52 + k.x * 11,
+                197 + (k.y - 1) * 61,
+                k.width * 11 - 4,
+                k.height * 61 - 5,
+            );
+            let (x, y, w, h) = a;
+            let selected = self.keys.contains(k.id);
+            let value = self.keys.draft.tenths(k.id);
+            p.fill(
+                a,
+                if selected {
+                    MINT
+                } else if value.is_some() {
+                    0x294350
+                } else {
+                    0x293342
+                },
+                12,
+            );
+            p.label(
+                (x, y + 3, w, 25),
+                k.label,
+                15,
+                if selected { BG } else { INK },
+                true,
+            );
+            let lower = value
+                .map(|v| format!("{}.{}", v / 10, v % 10))
+                .unwrap_or_else(|| "–".into());
+            p.label(
+                (x, y + h - 27, w, 23),
+                &lower,
+                14,
+                if selected {
+                    BG
+                } else if value.is_some() {
+                    MINT
+                } else {
+                    DIM
+                },
+                true,
+            );
+            self.controls.push((a, Action::Switch(k.id)));
         }
+        p.fill((742, 179, 302, 337), PANEL, 18);
         p.label(
-            (36, 496, 780, 44),
-            "Hardware guide only. Actuation editing is unavailable.",
+            (762, 197, 262, 26),
+            &format!("Selected    /    {selection}"),
             17,
-            DIM,
+            INK,
             false,
         );
+        let v = self.keys.target;
+        let mm = format!("{}.{} mm", v / 10, v % 10);
+        self.button(p, (762, 243, 45, 43), "−", Action::Step(-1), false);
+        p.label((812, 234, 162, 58), &mm, 30, INK, true);
+        self.button(p, (979, 243, 45, 43), "+", Action::Step(1), false);
+        p.fill((768, 316, 249, 5), 0x44526b, 4);
+        let pos = 768 + (v as i32 - 1) * 249 / 39;
+        p.fill((768, 316, pos - 768, 5), MINT, 4);
+        p.fill((pos - 7, 311, 15, 15), MINT, 15);
+        self.controls.push(((760, 301, 266, 36), Action::Track));
+        p.label((760, 337, 112, 23), "0.1  /  Light", 14, DIM, false);
+        p.label((929, 337, 96, 23), "4.0  /  Deep", 14, DIM, true);
+        self.button(
+            p,
+            (762, 381, 262, 44),
+            "Set selected keys",
+            Action::SetKeys,
+            false,
+        );
+        self.button(
+            p,
+            (762, 437, 262, 44),
+            "Clear selected edits",
+            Action::UnsetKeys,
+            false,
+        );
+        p.label((36,523,1008,45),&format!("Local draft    /    {} edited    /    A dash leaves the key unchanged. No settings have been sent.",self.keys.draft.edits().count()),16,DIM,false);
     }
-
     fn draw(&mut self, x: i32, y: i32, start: bool) {
         if self.tab != 1 || !inside((92, 188, 896, 280), x, y) {
             return;
@@ -519,6 +614,15 @@ impl App {
                 self.focus = None;
                 self.drawing = None
             }
+            Action::Switch(id) => self.keys.select(id, unsafe { GetKeyState(17) } < 0),
+            Action::SwitchGroup(wasd) => self.keys.group(wasd),
+            Action::Step(n) => {
+                self.keys.target = self.keys.target.saturating_add_signed(n).clamp(1, 40)
+            }
+            Action::Track => (),
+            Action::SetKeys => self.keys.assign(self.keys.target),
+            Action::UnsetKeys => self.keys.assign(0),
+            Action::KeyUndo => self.keys.undo(),
             Action::Key(id) => {
                 if unsafe { GetKeyState(17) } < 0 {
                     self.selected[id] = !self.selected[id]
@@ -643,7 +747,14 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 return;
             }
             match wp {
-                90 if GetKeyState(17) < 0 => s.undo(),
+                90 if GetKeyState(17) < 0 => {
+                    if s.tab == 2 {
+                        s.keys.undo()
+                    } else {
+                        s.undo()
+                    }
+                }
+                37 | 39 if s.tab == 2 => s.action(h, Action::Step(if wp == 37 { -1 } else { 1 })),
                 9 => {
                     let backwards = GetKeyState(16) < 0;
                     s.focus = Some(match s.focus {
@@ -669,7 +780,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_LBUTTONDOWN | WM_MOUSEMOVE => {
             let x = (lp as i16 as f32 / scale(h)) as i32;
             let y = ((lp >> 16) as i16 as f32 / scale(h)) as i32;
-            if msg == WM_MOUSEMOVE && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none())) {
+            if msg == WM_MOUSEMOVE
+                && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none() && !s.tracking))
+            {
                 let cur = APP.with_borrow(|s| {
                     if s.controls.iter().any(|(a, _)| inside(*a, x, y)) {
                         IDC_HAND
@@ -685,22 +798,41 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             APP.with_borrow_mut(|s| {
                 if msg == WM_LBUTTONDOWN {
                     s.focus = None;
-                    if let Some(&(_, a)) = s.controls.iter().find(|(area, _)| inside(*area, x, y)) {
-                        s.action(h, a);
-                        return;
+                    match s
+                        .controls
+                        .iter()
+                        .find(|(area, _)| inside(*area, x, y))
+                        .map(|(_, a)| *a)
+                    {
+                        Some(Action::Track) => s.tracking = true,
+                        Some(a) => {
+                            s.action(h, a);
+                            return;
+                        }
+                        None => (),
                     }
                 }
-                s.draw(x, y, msg == WM_LBUTTONDOWN);
+                if s.tracking {
+                    s.keys.target = (1 + ((x - 768).clamp(0, 249) * 39 + 124) / 249) as u8;
+                } else {
+                    s.draw(x, y, msg == WM_LBUTTONDOWN);
+                }
             });
-            if msg == WM_LBUTTONDOWN && APP.with_borrow(|s| s.drawing.is_some()) {
+            if msg == WM_LBUTTONDOWN && APP.with_borrow(|s| s.drawing.is_some() || s.tracking) {
                 SetCapture(h);
             }
         }
         WM_LBUTTONUP => {
             ReleaseCapture();
-            APP.with_borrow_mut(|s| s.drawing = None);
+            APP.with_borrow_mut(|s| {
+                s.drawing = None;
+                s.tracking = false;
+            });
         }
-        WM_CAPTURECHANGED => APP.with_borrow_mut(|s| s.drawing = None),
+        WM_CAPTURECHANGED => APP.with_borrow_mut(|s| {
+            s.drawing = None;
+            s.tracking = false;
+        }),
         WM_DESTROY => {
             PostQuitMessage(0);
             return 0;
@@ -774,14 +906,23 @@ pub fn run() {
 unsafe fn file_dialog(h: HWND, save: bool) {
     use std::os::windows::ffi::OsStringExt;
     let mut path = [0u16; 1024];
-    let filter = wide("Apex Pro design\0*.apexdesign\0");
+    let keys = APP.with_borrow(|s| s.tab == 2);
+    let filter = if keys {
+        wide("Actuation draft\0*.apexkeys\0")
+    } else {
+        wide("Apex Pro design\0*.apexdesign\0")
+    };
     let mut of = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: h,
         lpstrFile: path.as_mut_ptr(),
         nMaxFile: path.len() as u32,
         lpstrFilter: filter.as_ptr(),
-        lpstrDefExt: w!("apexdesign"),
+        lpstrDefExt: if keys {
+            w!("apexkeys")
+        } else {
+            w!("apexdesign")
+        },
         Flags: OFN_NOCHANGEDIR
             | OFN_PATHMUSTEXIST
             | if save {
@@ -804,7 +945,13 @@ unsafe fn file_dialog(h: HWND, save: bool) {
     );
     APP.with_borrow_mut(|s| {
         s.status = if save {
-            match std::fs::write(path, design(&s.colors, &s.pixels)) {
+            let bytes = if keys {
+                s.keys.draft.encode()
+            } else {
+                design(&s.colors, &s.pixels)
+            };
+            match std::fs::write(path, bytes) {
+                Ok(()) if keys => "Actuation draft saved locally.".into(),
                 Ok(()) => "Lighting and OLED design saved locally.".into(),
                 Err(e) => e.to_string(),
             }
@@ -812,6 +959,13 @@ unsafe fn file_dialog(h: HWND, save: bool) {
             use std::io::Read;
             let mut bytes = Vec::new();
             match std::fs::File::open(path).and_then(|f| f.take(2048).read_to_end(&mut bytes)) {
+                Ok(_) if keys => match actuation::Draft::decode(&bytes) {
+                    Some(draft) => {
+                        s.keys.replace(draft);
+                        "Actuation draft loaded locally.".into()
+                    }
+                    None => "Invalid actuation draft.".into(),
+                },
                 Ok(_) => match load_design(&bytes) {
                     Some((c, p)) => {
                         s.checkpoint();
@@ -883,15 +1037,18 @@ mod tests {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             APP.with_borrow_mut(|s| {
-                s.render(&Paint { dc, scale: 1.0 });
-                for (i, (a, _)) in s.controls.iter().enumerate() {
-                    let &(x, y, w, h) = a;
-                    assert!(x >= 0 && y >= 0 && x + w <= W && y + h <= H);
-                    for ((l, t, bw, bh), _) in &s.controls[i + 1..] {
-                        assert!(
-                            x + w <= *l || *l + *bw <= x || y + h <= *t || *t + *bh <= y,
-                            "overlapping controls at {x},{y}"
-                        );
+                for tab in [1, 2, 3, 0] {
+                    s.action(null_mut(), Action::Tab(tab));
+                    s.render(&Paint { dc, scale: 1.0 });
+                    for (i, (a, _)) in s.controls.iter().enumerate() {
+                        let &(x, y, w, h) = a;
+                        assert!(x >= 0 && y >= 0 && x + w <= W && y + h <= H);
+                        for ((l, t, bw, bh), _) in &s.controls[i + 1..] {
+                            assert!(
+                                x + w <= *l || *l + *bw <= x || y + h <= *t || *t + *bh <= y,
+                                "overlapping controls at {x},{y}"
+                            );
+                        }
                     }
                 }
                 s.action(null_mut(), Action::Group(1));

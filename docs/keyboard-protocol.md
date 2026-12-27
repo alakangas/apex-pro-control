@@ -1,0 +1,42 @@
+# Apex Pro 2019 hardware reference
+
+These observations are scoped to wired **1038:1610**, keyboard and LED firmware **4.16.8**, Windows 11 and GG 126. They are not a manufacturer's specification. Report lengths below include the Windows report ID at offset zero. Unless stated otherwise, byte values use hexadecimal, lengths and offsets use decimal, and unused bytes are zero.
+
+## Transport
+
+Only USB interface 1, vendor collection FFC0:0001. Windows input and output lengths are 65 bytes each, with 643-byte feature reports. Report ID 00. The Windows HID backend may strip the zero ID on input. Do not send control traffic on FFC1 or keyboard input collections. Use one controller at a time.
+
+| Operation | Report | Data after ID | Response / evidence |
+|---|---|---|---|
+| Keyboard and LED versions | Output | 90 00 or 90 01 | ASCII version in input payload, physically tested |
+| Direct lighting | Feature | 3A, count 70 hex, then 112 tuples of usage and RGB | Temporary frame, transfer tested |
+| Release lighting | Output | 3B | Return control to firmware, transfer tested |
+| OLED | Feature | 61, 640 bytes, 00 | 128 by 40 pixels, row-major, most significant bit first, documented |
+| Brightness query | Output | A3 | No reliable response established for this unit |
+| Read onboard data | Output | 85 00, slot, family, offset and size | Input payload starts 85 01, reproduced |
+| Select read window | Feature SET | 83 00, relative offset and size | Follow with feature GET, reproduced |
+
+Lighting addresses cover several regional layouts. The implementation uses usages 04–64, E0–E7, F0, 87–8B and FB. The [Nordic key table](nordic-iso.csv) lists physical editor keys. Its coordinates describe the app layout and are not sensor or firmware offsets. To regenerate, run `cargo run --quiet --example key_table`. See [external implementation references](sources.md).
+
+## Slot images
+
+The output request uses bytes 3 and 4 for slot (1–5) and family. Bytes 5–8 are an absolute little-endian uint32 offset, 9–10 a little-endian uint16 length. The feature selector uses bytes 3–4 for the relative little-endian uint16 offset and 5–6 for length. In the zero-initialized feature GET, consume the requested byte count from offset 1. Start with a two-byte version read. Retrieve each 1,024-byte block in two 512-byte windows.
+
+| Family | Image length | Accepted version bytes | Interpreted fields |
+|---|---:|---|---|
+| 02 | 13,312 | 0F 00 | NUL-terminated ASCII name at image offset 2, capped at 16 bytes by the viewer |
+| 03 | 12,288 | 02 00, 03 00, 05 00 | Version only |
+
+A stale window has been seen even with a 20 ms pause. The [reader](profile-reads.md) compares repeated reads and refuses inconsistent results. No verified active-slot response or flash recovery command is available.
+
+## Primary actuation
+
+The editor models 62 Nordic switch positions. GG's settings data includes 68 logical positions across layouts. A GG preview on this model used feature command 31 and a reported count of 71 entries, with usage, high and low values and three zero entries. This observation does not establish that the same fields can be copied into an onboard image.
+
+| Editor distance | High, decimal | Low, decimal | Evidence |
+|---|---:|---:|---|
+| 1.8 mm | 50 | 46 | Official preview |
+| 2.1 mm | 64 | 59 | Official preview |
+| 2.4 mm | 82 | 76 | Editor and cached values |
+
+Do not interpolate this table. It reflects displayed settings rather than a measurement of physical switch travel. Verification must compare every logical threshold after a read, including Left GUI (E3), independently of the visible selection. A previous single-key edit through GG also changed that logical entry after reopening. Both profile families changed when the official editor saved. Never reuse read commands as writes or assume hidden fields can be regenerated from UI values.

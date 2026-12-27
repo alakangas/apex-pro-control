@@ -2,13 +2,14 @@
 
 A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size keyboard** (USB 1038:1610). Native Rust and Win32. Nordic ISO layout. No installer, background service, account, network access or automatic startup.
 
-## What works in the preview
+## Current source
 
+- In **Actuation**, select one or several keys, set a target in 0.1 mm steps and click **Set selected keys**. Ctrl-click adds keys. Use the arrow keys to fine-tune the target. Save and reopen a sparse local `.apexkeys` draft. Unassigned keys stay untouched. This editor is local only and is newer than preview 1.
 - Detect the keyboard and check for common conflicting controllers.
 - Design per-key RGB lighting. Select a key, Ctrl-click for multiple keys, or choose All, WASD, Arrows or Pad. Pick a colour or turn those keys off. Ctrl+Z undoes up to 32 preview edits across both displays.
 - Draw a monochrome OLED image or import a BMP. For best results use a 128 × 40 bitmap. Drag from an unlit pixel to draw or a lit one to erase.
 - Save and reopen both displays in one local `.apexdesign` file. Loading changes only the preview.
-- Read all five onboard slots on firmware 4.16.8 with GG closed. The [read-only inspector](docs/profile-reads.md) verifies two complete reads, then shows profile names and format versions. Use the Actuation tab for on-keyboard controls. Read keyboard and LED controller firmware on demand with GG closed.
+- Read all five onboard slots on firmware 4.16.8 with GG closed. The [read-only inspector](docs/profile-reads.md) verifies two complete reads, then shows profile names and format versions. Read keyboard and LED controller firmware on demand with GG closed.
 
 **Hardware limits** — The initial blue layout is a local design. Applying replaces the complete lighting frame. Exit GG, Prism and other controllers before sending a frame. The app does not read existing colours or write lighting to onboard storage. Use **Use onboard lighting** to release RGB control, or reconnect USB. The OLED and RGB buttons report USB submission only. Physical output needs confirmation on each layout.
 
@@ -26,6 +27,6 @@ cargo build --release --locked
 
 The optional `--detect` argument exits with 0 for one matching board and 1 otherwise. Without hardware the editor still works offline. Closing the window ends the application. Delete the executable and any saved designs to remove it.
 
-[Product specification](docs/spec.md) · [Roadmap](docs/plan.md) · [Hardware references](docs/sources.md)
+[Product specification](docs/spec.md) · [Roadmap](docs/plan.md) · [Protocol reference](docs/keyboard-protocol.md) · [Nordic key table](docs/nordic-iso.csv) · [Sources](docs/sources.md)
 
 Independent MIT-licensed project. No affiliation with SteelSeries.
