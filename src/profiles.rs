@@ -103,7 +103,7 @@ pub fn inspect(reader: &mut impl Reader, slot: u8) -> Result<Summary, String> {
     let images = pass()?;
     if images != pass()? {
         return Err(format!(
-            "Slot {slot} changed during read. Results discarded."
+            "Slot {slot} reads disagree. Results discarded. Keep GG closed and try again."
         ));
     }
     Ok(Summary {
@@ -194,5 +194,58 @@ mod tests {
         };
         assert!(read_image(&mut disconnected, 5, Family::Secondary, &[[1, 1]]).is_err());
         assert_eq!(disconnected.reads, 1);
+    }
+}
+
+#[cfg(test)]
+mod stability {
+    use super::*;
+    #[derive(Default)]
+    struct Snapshot {
+        family: u8,
+        index: usize,
+        reads: u8,
+        stale: bool,
+    }
+    impl Reader for Snapshot {
+        fn begin(&mut self, r: &[u8; 65]) -> Result<(), String> {
+            self.family = r[4];
+            self.index = u32::from_le_bytes(r[5..9].try_into().unwrap()) as usize;
+            if self.family == 2 && r[9] == 2 {
+                self.reads += 1;
+            }
+            Ok(())
+        }
+        fn window(&mut self, select: &[u8; 643], out: &mut [u8]) -> Result<(), String> {
+            if self.index == 0 && select[4] == 0 {
+                out[0] = if self.family == 2 { 15 } else { 3 };
+                if out.len() > 2 {
+                    out[2..6].copy_from_slice(b"Test");
+                }
+            }
+            if self.stale
+                && self.family == 3
+                && self.reads == 2
+                && self.index == 11264
+                && select[4] == 2
+            {
+                out[511] = 1;
+            }
+            Ok(())
+        }
+    }
+    #[test]
+    fn reject_a_single_stale_byte() {
+        assert_eq!(inspect(&mut Snapshot::default(), 1).unwrap().title, "Test");
+        assert!(
+            inspect(
+                &mut Snapshot {
+                    stale: true,
+                    ..Default::default()
+                },
+                1
+            )
+            .is_err()
+        );
     }
 }

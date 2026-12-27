@@ -1,6 +1,6 @@
 # Project rules
 
-All reverse engineering must happen in a completely separate GPT-6.1 Sol chat, never in the main orchestration chat. This includes inspecting vendor internals, observing configuration traffic, interpreting captures and discovering commands. Implementation uses documented interfaces and sanitized findings only. Do not infer writes from a different model.
+The main chat can observe facts, inspect normal application behaviour and verify documented device operations. Delegate reverse engineering with Ghidra or similar analysis tooling exclusively to a completely separate GPT-6.1 Sol chat. Bring back only sanitized findings. Do not infer writes from a different model.
 
 Keep vendor material, dumps, captures, personal profiles, paths and backups outside the repository. No firmware changes. Preserve existing settings and test on a backed-up spare slot only. Mark evidence levels clearly. Never publish raw device traffic.
 
