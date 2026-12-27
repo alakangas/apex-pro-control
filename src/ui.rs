@@ -53,11 +53,26 @@ struct App {
     focus: Option<usize>,
     job: Option<(Instant, Receiver<Result<String, String>>)>,
     drawing: Option<bool>,
+    point: (i32, i32),
+    undo: Vec<(Colors, [u8; 640])>,
     custom: [u32; 16],
 }
-thread_local! {static APP:RefCell<App>=const {RefCell::new(App{
- tab:0,colors:[0x60baff;256],selected:[true;256],pixels:[0;640],status:String::new(),controls:vec![],focus:None,job:None,drawing:None,custom:[0;16]
-})};}
+thread_local! {
+    static APP: RefCell<App> = const { RefCell::new(App {
+        tab: 0,
+        colors: [0x60baff; 256],
+        selected: [true; 256],
+        pixels: [0; 640],
+        status: String::new(),
+        controls: Vec::new(),
+        focus: None,
+        job: None,
+        drawing: None,
+        point:(0,0),
+        undo:Vec::new(),
+        custom: [0; 16],
+    }) };
+}
 fn bgr(c: u32) -> u32 {
     (c & 255) << 16 | (c & 0xff00) | c >> 16
 }
@@ -385,15 +400,34 @@ impl App {
         }
         let x = (x - 92) / 7;
         let y = (y - 188) / 7;
-        let v = &mut self.pixels[(16 * y + x / 8) as usize];
-        let mask = 128 >> (x % 8);
         if start {
-            self.drawing = Some(*v & mask == 0)
+            self.checkpoint();
+            self.drawing = Some(self.pixels[(16 * y + x / 8) as usize] & (128 >> (x % 8)) == 0);
+            self.point = (x, y);
         }
-        match self.drawing {
-            Some(true) => *v |= mask,
-            Some(false) => *v &= !mask,
-            None => (),
+        let Some(on) = self.drawing else { return };
+        let (ax, ay) = self.point;
+        let steps = (x - ax).abs().max((y - ay).abs()).max(1);
+        for i in 0..=steps {
+            let px = ax + (x - ax) * i / steps;
+            let py = ay + (y - ay) * i / steps;
+            let byte = &mut self.pixels[(16 * py + px / 8) as usize];
+            let mask = 128 >> (px % 8);
+            if on { *byte |= mask } else { *byte &= !mask }
+        }
+        self.point = (x, y);
+    }
+    fn checkpoint(&mut self) {
+        if self.undo.len() >= 32 {
+            self.undo.remove(0);
+        }
+        self.undo.push((self.colors, self.pixels));
+    }
+    fn undo(&mut self) {
+        if let Some((colors, pixels)) = self.undo.pop() {
+            self.colors = colors;
+            self.pixels = pixels;
+            self.status = "Preview edit undone. No USB changes.".into();
         }
     }
     fn submit(&mut self, h: HWND, r: Request) {
@@ -429,6 +463,9 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
+        if matches!(a, Action::Color(_) | Action::Clear | Action::Invert) {
+            self.checkpoint();
+        }
         match a {
             Action::Tab(t) => {
                 self.tab = t;
@@ -558,6 +595,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 return;
             }
             match wp {
+                90 if GetKeyState(17) < 0 => s.undo(),
                 9 => {
                     let backwards = GetKeyState(16) < 0;
                     s.focus = Some(match s.focus {
@@ -581,11 +619,21 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             }
         }),
         WM_LBUTTONDOWN | WM_MOUSEMOVE => {
-            if msg == WM_MOUSEMOVE && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none())) {
-                return 0;
-            }
             let x = (lp as i16 as f32 / scale(h)) as i32;
             let y = ((lp >> 16) as i16 as f32 / scale(h)) as i32;
+            if msg == WM_MOUSEMOVE && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none())) {
+                let cur = APP.with_borrow(|s| {
+                    if s.controls.iter().any(|(a, _)| inside(*a, x, y)) {
+                        IDC_HAND
+                    } else if s.tab == 1 && inside((92, 188, 896, 280), x, y) {
+                        IDC_CROSS
+                    } else {
+                        IDC_ARROW
+                    }
+                });
+                SetCursor(LoadCursorW(null_mut(), cur));
+                return 0;
+            }
             APP.with_borrow_mut(|s| {
                 if msg == WM_LBUTTONDOWN {
                     s.focus = None;
@@ -718,6 +766,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
             match std::fs::File::open(path).and_then(|f| f.take(2048).read_to_end(&mut bytes)) {
                 Ok(_) => match load_design(&bytes) {
                     Some((c, p)) => {
+                        s.checkpoint();
                         s.colors = c;
                         s.pixels = p;
                         "Design loaded into preview. Apply each display separately.".into()
@@ -773,6 +822,7 @@ unsafe fn bitmap_dialog(h: HWND) {
     DeleteObject(bitmap);
     DeleteDC(dc);
     APP.with_borrow_mut(|s| {
+        s.checkpoint();
         s.pixels = pixels;
         s.status = "Bitmap resized to 128 × 40. Preview only.".into()
     });
@@ -802,7 +852,10 @@ mod tests {
                 s.action(null_mut(), Action::Tab(1));
                 s.draw(92, 188, true);
                 s.draw(987, 467, false);
-                assert_eq!((s.pixels[0], s.pixels[639]), (128, 1));
+                assert!(s.pixels[0] & 128 != 0 && s.pixels[639] & 1 != 0);
+                assert_eq!(s.pixels.iter().map(|b| b.count_ones()).sum::<u32>(), 128);
+                s.undo();
+                assert_eq!(s.pixels, [0; 640]);
             });
             DeleteDC(dc);
         }
