@@ -38,6 +38,7 @@ enum Action {
     Restore,
     Refresh,
     Firmware,
+    Slots,
     Clear,
     Invert,
     Bitmap,
@@ -48,10 +49,11 @@ struct App {
     colors: Colors,
     selected: [bool; 256],
     pixels: [u8; 640],
+    slots: Vec<profiles::Summary>,
     status: String,
     controls: Vec<(Area, Action)>,
     focus: Option<usize>,
-    job: Option<(Instant, Receiver<Result<String, String>>)>,
+    job: Option<(Instant, Receiver<Result<device::Reply, String>>)>,
     drawing: Option<bool>,
     point: (i32, i32),
     undo: Vec<(Colors, [u8; 640])>,
@@ -63,6 +65,7 @@ thread_local! {
         colors: [0x60baff; 256],
         selected: [true; 256],
         pixels: [0; 640],
+        slots:Vec::new(),
         status: String::new(),
         controls: Vec::new(),
         focus: None,
@@ -206,6 +209,7 @@ impl App {
         match self.tab {
             0 => self.lighting(p),
             1 => self.display(p),
+            3 => self.profiles(p),
             _ => self.guide(p),
         }
         p.fill((36, 575, 1008, 1), 0x344151, 0);
@@ -334,6 +338,53 @@ impl App {
         self.button(p, (278, 502, 150, 43), "Import BMP", Action::Bitmap, false);
         self.button(p, (838, 502, 206, 43), "Send to OLED", Action::Apply, true);
     }
+    fn profiles(&mut self, p: &Paint) {
+        p.label(
+            (36, 136, 1000, 36),
+            "Onboard profiles     /     Read-only     /     Firmware 4.16.8",
+            18,
+            INK,
+            false,
+        );
+        p.fill((36, 179, 1008, 299), PANEL, 20);
+        for i in 0..5 {
+            let y = 192 + 55 * i as i32;
+            p.label(
+                (65, y, 110, 42),
+                &format!("Slot 0{}", i + 1),
+                17,
+                MINT,
+                false,
+            );
+            if let Some(slot) = self.slots.get(i) {
+                p.label((180, y, 525, 42), &slot.title, 18, INK, false);
+                p.label((710, y, 305, 42), &slot.detail, 16, DIM, false);
+            } else {
+                p.label((180, y, 760, 42), "Not read", 16, DIM, false);
+            }
+        }
+        p.label(
+            (36, 494, 540, 58),
+            "To switch, hold the OLED button for 4 seconds and choose Profiles.",
+            16,
+            DIM,
+            false,
+        );
+        self.button(
+            p,
+            (602, 502, 210, 43),
+            "Read firmware",
+            Action::Firmware,
+            false,
+        );
+        self.button(
+            p,
+            (829, 502, 215, 43),
+            "Read all slots",
+            Action::Slots,
+            true,
+        );
+    }
     fn guide(&mut self, p: &Paint) {
         self.button(
             p,
@@ -342,7 +393,7 @@ impl App {
             Action::Firmware,
             false,
         );
-        let (title, rows) = if self.tab == 2 {
+        let (title, rows) = {
             (
                 "Adjust actuation on the keyboard",
                 [
@@ -361,22 +412,6 @@ impl App {
                     ),
                 ],
             )
-        } else {
-            (
-                "Switch onboard profiles",
-                [
-                    ("01", "Hold the button below the OLED for four seconds."),
-                    (
-                        "02",
-                        "Scroll to Profiles and press the roller to open the menu.",
-                    ),
-                    (
-                        "03",
-                        "Press the roller again to load the list. Scroll to the desired profile.",
-                    ),
-                    ("04", "Press the OLED menu button to finish."),
-                ],
-            )
         };
         p.fill((36, 158, 1008, 320), PANEL, 20);
         p.label((72, 180, 900, 48), title, 25, INK, false);
@@ -387,7 +422,7 @@ impl App {
         }
         p.label(
             (36, 496, 780, 44),
-            "Hardware guide only. This build cannot read or edit stored profiles.",
+            "Hardware guide only. Actuation editing is unavailable.",
             17,
             DIM,
             false,
@@ -434,7 +469,14 @@ impl App {
         if self.job.is_some() {
             return;
         }
-        self.status = "Checking USB…".into();
+        if matches!(r, Request::Slots | Request::Detect) {
+            self.slots.clear();
+        }
+        self.status = if matches!(r, Request::Slots) {
+            "Reading all five slots twice… Keep GG closed and the keyboard connected.".into()
+        } else {
+            "Checking USB…".into()
+        };
         let (tx, rx) = mpsc::channel();
         self.job = Some((Instant::now(), rx));
         std::thread::spawn(move || {
@@ -447,8 +489,13 @@ impl App {
     fn poll(&mut self, h: HWND) {
         let Some((t, rx)) = &self.job else { return };
         match rx.try_recv() {
-            Ok(Ok(s)) | Ok(Err(s)) => self.status = s,
-            Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 4 => return,
+            Ok(Ok(device::Reply::Slots(slots))) => {
+                self.slots = slots;
+                self.status =
+                    "Verified two matching reads per slot. Active slot is unknown.".into();
+            }
+            Ok(Ok(device::Reply::Message(s))) | Ok(Err(s)) => self.status = s,
+            Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 24 => return,
             _ => {
                 self.status = "USB did not respond. Check the keyboard and restart the app.".into();
                 unsafe {
@@ -508,6 +555,7 @@ impl App {
             },
             Action::Clear => self.pixels.fill(0),
             Action::Invert => self.pixels.iter_mut().for_each(|v| *v = !*v),
+            Action::Slots => self.submit(h, Request::Slots),
             Action::Firmware => self.submit(h, Request::Firmware),
             Action::Refresh => self.submit(h, Request::Detect),
             Action::Apply => self.submit(

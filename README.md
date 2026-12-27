@@ -8,7 +8,7 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 - Design per-key RGB lighting. Select a key, Ctrl-click for multiple keys, or choose All, WASD, Arrows or Pad. Pick a colour or turn those keys off. Ctrl+Z undoes up to 32 preview edits across both displays.
 - Draw a monochrome OLED image or import a BMP. For best results use a 128 × 40 bitmap. Drag from an unlit pixel to draw or a lit one to erase.
 - Save and reopen both displays in one local `.apexdesign` file. Loading changes only the preview.
-- Use the Actuation and Profiles tabs for instructions on the keyboard's built-in controls. Read keyboard and LED controller firmware on demand with GG closed.
+- Read all five onboard slots on firmware 4.16.8 with GG closed. The [read-only inspector](docs/profile-reads.md) verifies two complete reads, then shows profile names and format versions. Use the Actuation tab for on-keyboard controls. Read keyboard and LED controller firmware on demand with GG closed.
 
 **Hardware limits** — The initial blue layout is a local design. Applying replaces the complete lighting frame. Exit GG, Prism and other controllers before sending a frame. The app does not read existing colours or write lighting to onboard storage. Use **Use onboard lighting** to release RGB control, or reconnect USB. The OLED and RGB buttons report USB submission only. Physical output needs confirmation on each layout.
 
@@ -29,4 +29,3 @@ The optional `--detect` argument exits with 0 for one matching board and 1 other
 [Product specification](docs/spec.md) · [Roadmap](docs/plan.md) · [Hardware references](docs/sources.md)
 
 Independent MIT-licensed project. No affiliation with SteelSeries.
-

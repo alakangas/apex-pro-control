@@ -4,6 +4,7 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
 pub enum Request {
     Detect,
+    Slots,
     Firmware,
     Feature(Box<[u8; 643]>),
     Restore,
@@ -54,7 +55,12 @@ fn conflicts() -> Result<(), String> {
     }
     Ok(())
 }
-pub fn run(action: Request) -> Result<String, String> {
+#[derive(Debug)]
+pub enum Reply {
+    Message(String),
+    Slots(Vec<profiles::Summary>),
+}
+pub fn run(action: Request) -> Result<Reply, String> {
     let api = HidApi::new().map_err(|e| e.to_string())?;
 
     let mut found = api.device_list().filter(|d| {
@@ -73,20 +79,21 @@ pub fn run(action: Request) -> Result<String, String> {
         return Err("Connect only one Apex Pro at a time.".into());
     }
     if matches!(action, Request::Detect) {
-        return Ok(format!(
+        return Ok(Reply::Message(format!(
             "Apex Pro detected   /   {}",
             conflicts()
                 .err()
                 .unwrap_or_else(|| "Ready for temporary changes".into())
-        ));
+        )));
     }
+    let _guard = ControllerGuard::acquire()?;
     conflicts()?;
     let device = info
         .open_device(&api)
         .map_err(|_| "Cannot open the keyboard. Close other controllers and refresh.")?;
     match action {
         Request::Detect => unreachable!(),
-        Request::Firmware => {
+        Request::Firmware | Request::Slots => {
             let read = |led| -> Result<String, String> {
                 if device
                     .write(&firmware_query(led))
@@ -103,11 +110,24 @@ pub fn run(action: Request) -> Result<String, String> {
                     .map(str::to_owned)
                     .ok_or_else(|| "Firmware version unavailable.".into())
             };
-            return Ok(format!(
+            let kbd = read(false)?;
+            let leds = read(true)?;
+            if matches!(action, Request::Slots) {
+                if kbd != "4.16.8" || leds != "4.16.8" {
+                    return Err("Profile reading requires keyboard and LED firmware 4.16.8.".into());
+                }
+                let mut reader = SlotReader(&device);
+                let mut slots = Vec::new();
+                for slot in 1..=5 {
+                    conflicts()?;
+                    slots.push(profiles::inspect(&mut reader, slot)?);
+                }
+                return Ok(Reply::Slots(slots));
+            }
+            return Ok(Reply::Message(format!(
                 "Keyboard firmware {}   /   LED firmware {}",
-                read(false)?,
-                read(true)?
-            ));
+                kbd, leds
+            )));
         }
         Request::Feature(bytes) => device
             .send_feature_report(&bytes[..])
@@ -122,20 +142,100 @@ pub fn run(action: Request) -> Result<String, String> {
             }
         }
     }
-    Ok("Command sent • Check the keyboard. No profile was saved.".into())
+    Ok(Reply::Message(
+        "Command sent • Check the keyboard. No profile was saved.".into(),
+    ))
 }
 
+// A named object prevents concurrent transactions from multiple instances.
+struct ControllerGuard(HANDLE);
+impl ControllerGuard {
+    fn acquire() -> Result<Self, String> {
+        unsafe {
+            let h = windows_sys::Win32::System::Threading::CreateMutexW(
+                std::ptr::null(),
+                0,
+                windows_sys::w!("Local\\ApexProControl1610"),
+            );
+            if h.is_null() {
+                return Err("Cannot reserve the keyboard.".into());
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(h);
+                return Err("Another instance is using the keyboard.".into());
+            }
+            Ok(Self(h))
+        }
+    }
+}
+impl Drop for ControllerGuard {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+struct SlotReader<'a>(&'a hidapi::HidDevice);
+impl profiles::Reader for SlotReader<'_> {
+    fn begin(&mut self, req: &[u8; 65]) -> Result<(), String> {
+        if self.0.write(req).map_err(|_| "Slot request failed.")? != req.len() {
+            return Err("Incomplete slot request.".into());
+        }
+        let mut ack = [0; 65];
+        let n = self
+            .0
+            .read_timeout(&mut ack, 750)
+            .map_err(|_| "Slot read failed.")?;
+        let valid = match n {
+            64 => ack[..2] == [0x85, 1],
+            65 => ack[..3] == [0, 0x85, 1],
+            _ => false,
+        };
+        if !valid {
+            return Err("No valid slot acknowledgement. Read cancelled.".into());
+        }
+        Ok(())
+    }
+    fn window(&mut self, select: &[u8; 643], dest: &mut [u8]) -> Result<(), String> {
+        if dest.len() > 512 {
+            return Err("Invalid read size.".into());
+        }
+        self.0
+            .send_feature_report(select)
+            .map_err(|_| "Could not select profile data.")?;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let mut buf = [0; 643];
+        let n = self
+            .0
+            .get_feature_report(&mut buf)
+            .map_err(|_| "Could not read profile data.")?;
+        if n != buf.len() || buf[0] != 0 {
+            return Err("Invalid profile response.".into());
+        }
+        dest.copy_from_slice(&buf[1..=dest.len()]);
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     #[ignore = "Requires an attached Apex Pro with GG and other controllers exited"]
     fn physical_display() {
-        println!("{}", run(Request::Firmware).unwrap());
+        println!("{:?}", run(Request::Firmware).unwrap());
         let result = run(Request::Feature(Box::new(rgb(&[0x205070; 256]))));
         std::thread::sleep(std::time::Duration::from_millis(750));
         let released = run(Request::Restore);
         result.unwrap();
         released.unwrap();
+    }
+}
+
+#[test]
+#[ignore = "Physical 4.16.8 board and closed controllers required"]
+fn physical_slot_reads() {
+    match run(Request::Slots).unwrap() {
+        Reply::Slots(data) => assert_eq!(data.len(), 5),
+        _ => panic!("Missing slots"),
     }
 }

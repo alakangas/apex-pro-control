@@ -1,0 +1,17 @@
+# Onboard reader validation
+
+Experimental support targets one wired 1038:1610 with keyboard and LED firmware 4.16.8. The implementation is limited to reading five slots on demand. It cannot determine which slot is active.
+
+The independent investigation compared two complete reads of all five slots. Both passes agreed. All four untouched slots matched an earlier baseline from the official application. Saving a single primary actuation change through the official editor changed both data families in the fifth slot. This rules out assuming that a persistent edit is an isolated threshold update.
+
+## Implementation
+
+- Require one matching board, close competing controllers, serialize access, query both firmware versions.
+- For each slot, read both families twice. Family 02 has 13 KiB and version 15. Family 03 has 12 KiB and observed versions 2, 3 and 5. All version numbers here are decimal. The version is a two-byte little-endian word at offset zero.
+- Read a header first, then 1 KiB blocks in 512-byte windows. Require a positive acknowledgement before selecting a window. Wait 10 ms after window selection because an immediate read could return stale data. See [the portable reader](../src/profiles.rs) and [Windows transport](../src/device.rs).
+- Compare both complete passes, discard all results on any failure. Display only bounded printable ASCII names from offset two of family 02. Unsupported names remain unavailable. Raw slot contents stay in memory and are discarded after inspection.
+- No write or profile-selection commands. A read is not a restorable backup. The list is a snapshot and can become stale when changing profiles or reconnecting.
+
+## Tests
+
+Run `cargo test --locked` without hardware. For an explicit physical check with GG and other controllers exited, `cargo test --locked physical_slot_reads -- --ignored` reads all slots. A separate `physical_display` test reads firmware, temporarily changes the lighting and returns control to the keyboard. Do not run physical checks concurrently.
