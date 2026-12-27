@@ -1,0 +1,801 @@
+#![allow(unsafe_op_in_unsafe_fn)]
+use crate::device::{self, Request};
+use apex_pro_control::*;
+use std::{
+    cell::RefCell,
+    ptr::null_mut,
+    sync::mpsc::{self, Receiver},
+    time::Instant,
+};
+use windows_sys::{
+    Win32::{
+        Foundation::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::LibraryLoader::GetModuleHandleW,
+        UI::{Controls::Dialogs::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    w,
+};
+const W: i32 = 1080;
+const H: i32 = 640;
+const BG: u32 = 0x10141b;
+const PANEL: u32 = 0x1b222d;
+const INK: u32 = 0xeef3f9;
+const DIM: u32 = 0xa3b1c6;
+const MINT: u32 = 0x64edc1;
+const PALETTE: [u32; 10] = [
+    0xff646e, 0xff9958, 0xffda73, 0x93ea74, MINT, 0x61cbff, 0x6786ff, 0xbd92ff, 0xff83c7, 0xffffff,
+];
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Tab(usize),
+    Key(usize),
+    Group(usize),
+    Color(u32),
+    Custom,
+    File(bool),
+    Apply,
+    Restore,
+    Refresh,
+    Clear,
+    Invert,
+    Bitmap,
+}
+type Area = (i32, i32, i32, i32);
+struct App {
+    tab: usize,
+    colors: Colors,
+    selected: [bool; 256],
+    pixels: [u8; 640],
+    status: String,
+    controls: Vec<(Area, Action)>,
+    focus: Option<usize>,
+    job: Option<(Instant, Receiver<Result<String, String>>)>,
+    drawing: Option<bool>,
+    custom: [u32; 16],
+}
+thread_local! {static APP:RefCell<App>=const {RefCell::new(App{
+ tab:0,colors:[0x60baff;256],selected:[true;256],pixels:[0;640],status:String::new(),controls:vec![],focus:None,job:None,drawing:None,custom:[0;16]
+})};}
+fn bgr(c: u32) -> u32 {
+    (c & 255) << 16 | (c & 0xff00) | c >> 16
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+fn inside((x, y, w, h): Area, a: i32, b: i32) -> bool {
+    a >= x && a < x + w && b >= y && b < y + h
+}
+struct Paint {
+    dc: HDC,
+    scale: f32,
+}
+impl Paint {
+    fn n(&self, v: i32) -> i32 {
+        (v as f32 * self.scale).round() as i32
+    }
+    fn rect(&self, (x, y, w, h): Area) -> RECT {
+        RECT {
+            left: self.n(x),
+            top: self.n(y),
+            right: self.n(x + w),
+            bottom: self.n(y + h),
+        }
+    }
+    fn fill(&self, a: Area, c: u32, r: i32) {
+        unsafe {
+            let b = CreateSolidBrush(bgr(c));
+            let old = SelectObject(self.dc, b);
+            let pen = SelectObject(self.dc, GetStockObject(NULL_PEN));
+            let t = self.rect(a);
+            RoundRect(
+                self.dc,
+                t.left,
+                t.top,
+                t.right + 1,
+                t.bottom + 1,
+                self.n(r),
+                self.n(r),
+            );
+            SelectObject(self.dc, pen);
+            SelectObject(self.dc, old);
+            DeleteObject(b);
+        }
+    }
+    fn label(&self, a: Area, s: &str, size: i32, c: u32, center: bool) {
+        unsafe {
+            let font = CreateFontW(
+                -self.n(size),
+                0,
+                0,
+                0,
+                if size >= 20 || center { 600 } else { 400 },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Segoe UI"),
+            );
+            let old = SelectObject(self.dc, font);
+            SetTextColor(self.dc, bgr(c));
+            SetBkMode(self.dc, TRANSPARENT as _);
+            let buf = wide(s);
+            DrawTextW(
+                self.dc,
+                buf.as_ptr(),
+                -1,
+                &mut self.rect(a),
+                DT_SINGLELINE
+                    | DT_VCENTER
+                    | DT_NOPREFIX
+                    | DT_END_ELLIPSIS
+                    | if center { DT_CENTER } else { 0 },
+            );
+            SelectObject(self.dc, old);
+            DeleteObject(font);
+        }
+    }
+}
+impl App {
+    fn button(&mut self, p: &Paint, a: Area, title: &str, action: Action, active: bool) {
+        p.fill(a, if active { MINT } else { 0x293342 }, 12);
+        p.label(a, title, 15, if active { BG } else { INK }, true);
+        self.controls.push((a, action))
+    }
+    fn render(&mut self, p: &Paint) {
+        self.controls.clear();
+        p.fill((0, 0, W, H), BG, 0);
+        for i in 0..3 {
+            p.fill((36 + i * 10, 34 - i * 4, 6, 16 + i * 4), MINT, 4);
+        }
+        p.label((80, 17, 350, 42), "Apex Pro Control", 26, INK, false);
+        p.label(
+            (600, 20, 440, 36),
+            "2019     /     FULL SIZE     /     NORDIC ISO     /     1038:1610",
+            14,
+            DIM,
+            true,
+        );
+        for (i, name) in ["Lighting", "OLED", "Actuation", "Profiles"]
+            .iter()
+            .enumerate()
+        {
+            self.button(
+                p,
+                (36 + i as i32 * 139, 80, 129, 38),
+                name,
+                Action::Tab(i),
+                self.tab == i,
+            )
+        }
+        self.button(
+            p,
+            (623, 80, 132, 38),
+            "Load design",
+            Action::File(false),
+            false,
+        );
+        self.button(
+            p,
+            (765, 80, 132, 38),
+            "Save design",
+            Action::File(true),
+            false,
+        );
+        self.button(p, (914, 80, 130, 38), "Refresh USB", Action::Refresh, false);
+        match self.tab {
+            0 => self.lighting(p),
+            1 => self.display(p),
+            _ => self.guide(p),
+        }
+        p.fill((36, 575, 1008, 1), 0x344151, 0);
+        p.label((36, 583, 1008, 40), &self.status, 16, DIM, false);
+        if let Some(&((x, y, w, h), _)) = self.focus.and_then(|i| self.controls.get(i)) {
+            for a in [
+                (x, y, w, 2),
+                (x, y + h - 2, w, 2),
+                (x, y, 2, h),
+                (x + w - 2, y, 2, h),
+            ] {
+                p.fill(a, 0xffffff, 0)
+            }
+        }
+    }
+    fn lighting(&mut self, p: &Paint) {
+        let keys = layout();
+        let count = keys.iter().filter(|k| self.selected[k.id]).count();
+        p.label(
+            (36, 132, 215, 36),
+            &format!("{count} keys selected"),
+            19,
+            INK,
+            false,
+        );
+        p.label((257,132,780,36),"Click a key to select it. Ctrl + click to add or remove. Pick a colour, then apply the full layout.",16,DIM,false);
+        p.fill((36, 179, 1008, 299), PANEL, 20);
+        for k in keys {
+            let a = (
+                57 + k.x * 10,
+                193 + 37 * k.y + if k.y > 0 { 5 } else { 0 },
+                k.width * 10 - 4,
+                37 * k.height - 5,
+            );
+            let (x, y, w, h) = a;
+            let color = self.colors[k.id];
+            p.fill(
+                a,
+                if self.selected[k.id] {
+                    0x536779
+                } else {
+                    0x2a3442
+                },
+                9,
+            );
+            p.fill((x + 4, y + h - 6, w - 8, 3), color, 3);
+            p.label(
+                (x, y, w, h - 3),
+                k.label,
+                if k.label.len() > 3 { 11 } else { 14 },
+                INK,
+                true,
+            );
+            self.controls.push((a, Action::Key(k.id)));
+        }
+        for (i, s) in ["All", "WASD", "Arrows", "Pad"].iter().enumerate() {
+            self.button(
+                p,
+                (42 + i as i32 * 79, 429, 72, 35),
+                s,
+                Action::Group(i),
+                false,
+            )
+        }
+        for (i, c) in PALETTE.iter().enumerate() {
+            let a = (395 + i as i32 * 39, 432, 30, 30);
+            p.fill(a, *c, 30);
+            self.controls.push((a, Action::Color(*c)))
+        }
+        self.button(p, (795, 429, 79, 35), "Off", Action::Color(0), false);
+        self.button(
+            p,
+            (884, 429, 144, 35),
+            "Custom colour",
+            Action::Custom,
+            false,
+        );
+        p.label(
+            (36, 502, 550, 43),
+            "Temporary colours  /  Reconnect USB to return to onboard lighting.",
+            16,
+            DIM,
+            false,
+        );
+        self.button(
+            p,
+            (602, 502, 222, 43),
+            "Use onboard lighting",
+            Action::Restore,
+            false,
+        );
+        self.button(
+            p,
+            (838, 502, 206, 43),
+            "Apply lighting",
+            Action::Apply,
+            true,
+        );
+    }
+    fn display(&mut self, p: &Paint) {
+        p.label(
+            (36, 135, 950, 36),
+            "128 × 40 pixels     /     Drag to draw. Start on a lit pixel to erase.",
+            18,
+            INK,
+            false,
+        );
+        p.fill((36, 179, 1008, 299), PANEL, 20);
+        p.fill((92, 188, 896, 280), 0x0b0f14, 0);
+        for y in 0..40 {
+            for x in 0..128 {
+                if self.pixels[(16 * y + x / 8) as usize] & (128 >> (x % 8)) != 0 {
+                    p.fill((92 + x * 7, 188 + y * 7, 7, 7), INK, 0)
+                }
+            }
+        }
+        self.button(p, (36, 502, 110, 43), "Clear", Action::Clear, false);
+        self.button(p, (157, 502, 110, 43), "Invert", Action::Invert, false);
+        p.label(
+            (452, 502, 370, 43),
+            "Temporary  /  128 × 40 monochrome",
+            16,
+            DIM,
+            false,
+        );
+        self.button(p, (278, 502, 150, 43), "Import BMP", Action::Bitmap, false);
+        self.button(p, (838, 502, 206, 43), "Send to OLED", Action::Apply, true);
+    }
+    fn guide(&self, p: &Paint) {
+        let (title, rows) = if self.tab == 2 {
+            (
+                "Adjust actuation on the keyboard",
+                [
+                    ("01", "Hold the button below the OLED for four seconds."),
+                    (
+                        "02",
+                        "Scroll to Actuation, press the roller and choose a level.",
+                    ),
+                    (
+                        "SS + T",
+                        "Toggle Rapid Trigger. Check the lightning icon on the OLED.",
+                    ),
+                    (
+                        "SS + Q",
+                        "Toggle Rapid Tap for the key pairs already configured.",
+                    ),
+                ],
+            )
+        } else {
+            (
+                "Switch onboard profiles",
+                [
+                    ("01", "Hold the button below the OLED for four seconds."),
+                    (
+                        "02",
+                        "Scroll to Profiles and press the roller to open the menu.",
+                    ),
+                    (
+                        "03",
+                        "Press the roller again to load the list. Scroll to the desired profile.",
+                    ),
+                    ("04", "Press the OLED menu button to finish."),
+                ],
+            )
+        };
+        p.fill((36, 158, 1008, 320), PANEL, 20);
+        p.label((72, 180, 900, 48), title, 25, INK, false);
+        for (i, (a, b)) in rows.iter().enumerate() {
+            let y = 245 + i as i32 * 52;
+            p.label((72, y, 95, 40), a, 17, MINT, false);
+            p.label((170, y, 840, 40), b, 18, INK, false);
+        }
+        p.label(
+            (36, 496, 990, 44),
+            "Hardware guide only. This build cannot read or edit stored profiles.",
+            17,
+            DIM,
+            false,
+        );
+    }
+
+    fn draw(&mut self, x: i32, y: i32, start: bool) {
+        if self.tab != 1 || !inside((92, 188, 896, 280), x, y) {
+            return;
+        }
+        let x = (x - 92) / 7;
+        let y = (y - 188) / 7;
+        let v = &mut self.pixels[(16 * y + x / 8) as usize];
+        let mask = 128 >> (x % 8);
+        if start {
+            self.drawing = Some(*v & mask == 0)
+        }
+        match self.drawing {
+            Some(true) => *v |= mask,
+            Some(false) => *v &= !mask,
+            None => (),
+        }
+    }
+    fn submit(&mut self, h: HWND, r: Request) {
+        if self.job.is_some() {
+            return;
+        }
+        self.status = "Checking USB…".into();
+        let (tx, rx) = mpsc::channel();
+        self.job = Some((Instant::now(), rx));
+        std::thread::spawn(move || {
+            let _ = tx.send(device::run(r));
+        });
+        unsafe {
+            SetTimer(h, 1, 50, None);
+        }
+    }
+    fn poll(&mut self, h: HWND) {
+        let Some((t, rx)) = &self.job else { return };
+        match rx.try_recv() {
+            Ok(Ok(s)) | Ok(Err(s)) => self.status = s,
+            Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 4 => return,
+            _ => {
+                self.status = "USB did not respond. Check the keyboard and restart the app.".into();
+                unsafe {
+                    KillTimer(h, 1);
+                }
+                return;
+            }
+        }
+        self.job = None;
+        unsafe {
+            KillTimer(h, 1);
+        }
+    }
+    fn action(&mut self, h: HWND, a: Action) {
+        match a {
+            Action::Tab(t) => {
+                self.tab = t;
+                self.focus = None;
+                self.drawing = None
+            }
+            Action::Key(id) => {
+                if unsafe { GetKeyState(17) } < 0 {
+                    self.selected[id] = !self.selected[id]
+                } else {
+                    self.selected.fill(false);
+                    self.selected[id] = true
+                }
+            }
+            Action::Group(g) => {
+                for (id, s) in self.selected.iter_mut().enumerate() {
+                    *s = match g {
+                        0 => true,
+                        1 => [26, 4, 22, 7].contains(&id),
+                        2 => (79..=82).contains(&id),
+                        _ => (83..=99).contains(&id),
+                    }
+                }
+            }
+            Action::Color(c) => {
+                for (key, on) in self.colors.iter_mut().zip(self.selected) {
+                    if on {
+                        *key = c
+                    }
+                }
+            }
+            Action::File(save) => unsafe {
+                PostMessageW(h, WM_APP + 1, save as usize, 0);
+            },
+            Action::Bitmap => unsafe {
+                PostMessageW(h, WM_APP + 2, 0, 0);
+            },
+            Action::Custom => unsafe {
+                PostMessageW(h, WM_APP, 0, 0);
+            },
+            Action::Clear => self.pixels.fill(0),
+            Action::Invert => self.pixels.iter_mut().for_each(|v| *v = !*v),
+            Action::Refresh => self.submit(h, Request::Detect),
+            Action::Apply => self.submit(
+                h,
+                Request::Feature(Box::new(if self.tab == 0 {
+                    rgb(&self.colors)
+                } else {
+                    oled(&self.pixels)
+                })),
+            ),
+            Action::Restore => self.submit(h, Request::Restore),
+        }
+    }
+}
+unsafe fn scale(h: HWND) -> f32 {
+    let mut rc = RECT::default();
+    GetClientRect(h, &mut rc);
+    (rc.right as f32 / W as f32)
+        .min(rc.bottom as f32 / H as f32)
+        .max(0.1)
+}
+// The window and all GDI objects stay on the UI thread. USB workers only return strings.
+unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_CREATE => APP.with_borrow_mut(|s| s.submit(h, Request::Detect)),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(h, &mut ps);
+            let mut r = RECT::default();
+            GetClientRect(h, &mut r);
+            let buf = CreateCompatibleDC(dc);
+            let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+            let prev = SelectObject(buf, bmp);
+            let p = Paint {
+                dc: buf,
+                scale: scale(h),
+            };
+            let brush = CreateSolidBrush(bgr(BG));
+            FillRect(buf, &r, brush);
+            DeleteObject(brush);
+            APP.with_borrow_mut(|s| s.render(&p));
+            BitBlt(dc, 0, 0, r.right, r.bottom, buf, 0, 0, SRCCOPY);
+            SelectObject(buf, prev);
+            DeleteObject(bmp);
+            DeleteDC(buf);
+            EndPaint(h, &ps);
+            return 0;
+        }
+        WM_DPICHANGED => {
+            let rect = &*(lp as *const RECT);
+            SetWindowPos(
+                h,
+                null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+        WM_ERASEBKGND => return 1,
+        WM_TIMER => APP.with_borrow_mut(|s| s.poll(h)),
+        n if n == WM_APP + 1 => file_dialog(h, wp != 0),
+        n if n == WM_APP + 2 => bitmap_dialog(h),
+        WM_APP => {
+            let mut colors = APP.with_borrow(|s| s.custom);
+            let mut cc = CHOOSECOLORW {
+                lStructSize: size_of::<CHOOSECOLORW>() as u32,
+                hwndOwner: h,
+                lpCustColors: colors.as_mut_ptr(),
+                Flags: CC_FULLOPEN | CC_RGBINIT,
+                rgbResult: bgr(MINT),
+                ..Default::default()
+            };
+            if ChooseColorW(&mut cc) != 0 {
+                APP.with_borrow_mut(|s| {
+                    s.custom = colors;
+                    s.action(h, Action::Color(bgr(cc.rgbResult)))
+                })
+            }
+        }
+        WM_KEYDOWN => APP.with_borrow_mut(|s| {
+            let n = s.controls.len();
+            if n == 0 {
+                return;
+            }
+            match wp {
+                9 => {
+                    let backwards = GetKeyState(16) < 0;
+                    s.focus = Some(match s.focus {
+                        Some(i) => (i + if backwards { n - 1 } else { 1 }) % n,
+                        None => {
+                            if backwards {
+                                n - 1
+                            } else {
+                                0
+                            }
+                        }
+                    })
+                }
+                13 | 32 if lp & (1 << 30) == 0 => {
+                    if let Some(&(_, a)) = s.focus.and_then(|i| s.controls.get(i)) {
+                        s.action(h, a)
+                    }
+                }
+                27 => s.focus = None,
+                _ => (),
+            }
+        }),
+        WM_LBUTTONDOWN | WM_MOUSEMOVE => {
+            if msg == WM_MOUSEMOVE && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none())) {
+                return 0;
+            }
+            let x = (lp as i16 as f32 / scale(h)) as i32;
+            let y = ((lp >> 16) as i16 as f32 / scale(h)) as i32;
+            APP.with_borrow_mut(|s| {
+                if msg == WM_LBUTTONDOWN {
+                    s.focus = None;
+                    if let Some(&(_, a)) = s.controls.iter().find(|(area, _)| inside(*area, x, y)) {
+                        s.action(h, a);
+                        return;
+                    }
+                }
+                s.draw(x, y, msg == WM_LBUTTONDOWN);
+            });
+            if msg == WM_LBUTTONDOWN && APP.with_borrow(|s| s.drawing.is_some()) {
+                SetCapture(h);
+            }
+        }
+        WM_LBUTTONUP => {
+            ReleaseCapture();
+            APP.with_borrow_mut(|s| s.drawing = None);
+        }
+        WM_CAPTURECHANGED => APP.with_borrow_mut(|s| s.drawing = None),
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        _ => return DefWindowProcW(h, msg, wp, lp),
+    }
+    InvalidateRect(h, null_mut(), 0);
+    0
+}
+pub fn run() {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let inst = GetModuleHandleW(null_mut());
+        let cls = WNDCLASSW {
+            lpfnWndProc: Some(window),
+            hInstance: inst,
+            hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+            lpszClassName: w!("ApexControlWindow"),
+            style: CS_HREDRAW | CS_VREDRAW,
+            ..Default::default()
+        };
+        if RegisterClassW(&cls) == 0 {
+            return;
+        }
+        let mut area = RECT::default();
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut area as *mut RECT).cast(), 0);
+        let ratio = (GetDpiForSystem() as f32 / 96.)
+            .min((area.right - area.left - 32) as f32 / W as f32)
+            .min((area.bottom - area.top - 80) as f32 / H as f32)
+            .max(0.5);
+        let mut r = RECT {
+            right: (W as f32 * ratio) as i32,
+            bottom: (H as f32 * ratio) as i32,
+            ..Default::default()
+        };
+        let style = WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        AdjustWindowRectExForDpi(&mut r, style, 0, 0, GetDpiForSystem());
+        let h = CreateWindowExW(
+            0,
+            cls.lpszClassName,
+            w!("Apex Pro Control"),
+            style,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            r.right - r.left,
+            r.bottom - r.top,
+            null_mut(),
+            null_mut(),
+            inst,
+            null_mut(),
+        );
+        if h.is_null() {
+            return;
+        }
+        let dark = 1i32;
+        DwmSetWindowAttribute(
+            h,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark as *const i32).cast(),
+            4,
+        );
+        ShowWindow(h, SW_SHOW);
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+}
+
+unsafe fn file_dialog(h: HWND, save: bool) {
+    use std::os::windows::ffi::OsStringExt;
+    let mut path = [0u16; 1024];
+    let filter = wide("Apex Pro design\0*.apexdesign\0");
+    let mut of = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: h,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrFilter: filter.as_ptr(),
+        lpstrDefExt: w!("apexdesign"),
+        Flags: OFN_NOCHANGEDIR
+            | OFN_PATHMUSTEXIST
+            | if save {
+                OFN_OVERWRITEPROMPT
+            } else {
+                OFN_FILEMUSTEXIST
+            },
+        ..Default::default()
+    };
+    let ok = if save {
+        GetSaveFileNameW(&mut of)
+    } else {
+        GetOpenFileNameW(&mut of)
+    };
+    if ok == 0 {
+        return;
+    }
+    let path = std::ffi::OsString::from_wide(
+        &path[..path.iter().position(|v| *v == 0).unwrap_or(path.len())],
+    );
+    APP.with_borrow_mut(|s| {
+        s.status = if save {
+            match std::fs::write(path, design(&s.colors, &s.pixels)) {
+                Ok(()) => "Lighting and OLED design saved locally.".into(),
+                Err(e) => e.to_string(),
+            }
+        } else {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            match std::fs::File::open(path).and_then(|f| f.take(2048).read_to_end(&mut bytes)) {
+                Ok(_) => match load_design(&bytes) {
+                    Some((c, p)) => {
+                        s.colors = c;
+                        s.pixels = p;
+                        "Design loaded into preview. Apply each display separately.".into()
+                    }
+                    None => "Invalid design or unsupported version.".into(),
+                },
+                Err(e) => e.to_string(),
+            }
+        }
+    });
+}
+
+// Load through Windows' bitmap decoder and resample to the OLED grid.
+unsafe fn bitmap_dialog(h: HWND) {
+    let mut path = [0u16; 1024];
+    let filter = wide("Windows bitmap\0*.bmp\0");
+    let mut of = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: h,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrFilter: filter.as_ptr(),
+        Flags: OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
+        ..Default::default()
+    };
+    if GetOpenFileNameW(&mut of) == 0 {
+        return;
+    }
+    let bitmap = LoadImageW(
+        null_mut(),
+        path.as_ptr(),
+        IMAGE_BITMAP,
+        128,
+        40,
+        LR_LOADFROMFILE | LR_CREATEDIBSECTION,
+    );
+    if bitmap.is_null() {
+        APP.with_borrow_mut(|s| s.status = "Unable to load BMP.".into());
+        return;
+    }
+    let dc = CreateCompatibleDC(null_mut());
+    let old = SelectObject(dc, bitmap);
+    let mut pixels = [0; 640];
+    for y in 0..40 {
+        for x in 0..128 {
+            let [r, g, b, _] = GetPixel(dc, x, y).to_le_bytes();
+            if (r as u32 * 3 + g as u32 * 6 + b as u32) >= 1280 {
+                pixels[(16 * y + x / 8) as usize] |= 128 >> (x % 8);
+            }
+        }
+    }
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    APP.with_borrow_mut(|s| {
+        s.pixels = pixels;
+        s.status = "Bitmap resized to 128 × 40. Preview only.".into()
+    });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn controls_clear_the_keyboard() {
+        unsafe {
+            let dc = CreateCompatibleDC(null_mut());
+            APP.with_borrow_mut(|s| {
+                s.render(&Paint { dc, scale: 1.0 });
+                for (i, (a, _)) in s.controls.iter().enumerate() {
+                    let &(x, y, w, h) = a;
+                    assert!(x >= 0 && y >= 0 && x + w <= W && y + h <= H);
+                    for ((l, t, bw, bh), _) in &s.controls[i + 1..] {
+                        assert!(
+                            x + w <= *l || *l + *bw <= x || y + h <= *t || *t + *bh <= y,
+                            "overlapping controls at {x},{y}"
+                        );
+                    }
+                }
+                s.action(null_mut(), Action::Group(1));
+                s.action(null_mut(), Action::Color(0xff0000));
+                assert_eq!(s.colors.iter().filter(|v| **v == 0xff0000).count(), 4);
+                s.action(null_mut(), Action::Tab(1));
+                s.draw(92, 188, true);
+                s.draw(987, 467, false);
+                assert_eq!((s.pixels[0], s.pixels[639]), (128, 1));
+            });
+            DeleteDC(dc);
+        }
+    }
+}

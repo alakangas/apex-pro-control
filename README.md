@@ -1,5 +1,31 @@
 # Apex Pro Control
 
-A small, independent Windows configurator for the **SteelSeries Apex Pro 2019 full-size keyboard** (1038:1610). Nordic ISO first. The goal is to configure the keyboard, close the app and leave the computer idle.
+A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size keyboard** (USB 1038:1610). Native Rust and Win32. Nordic ISO layout. No installer, background service, account, network access or automatic startup.
 
-Planning stage. See the [product specification](docs/spec.md) and [implementation roadmap](docs/plan.md). No affiliation with SteelSeries. MIT licensed.
+## What works in the preview
+
+- Detect the keyboard and check for common conflicting controllers.
+- Design per-key RGB lighting. Select a key, Ctrl-click for multiple keys, or choose All, WASD, Arrows or Pad. Pick a colour or turn those keys off.
+- Draw a monochrome OLED image or import a BMP. For best results use a 128 × 40 bitmap. Drag from an unlit pixel to draw or a lit one to erase.
+- Save and reopen both displays in one local `.apexdesign` file. Loading changes only the preview.
+- Use the Actuation and Profiles tabs for instructions on the keyboard's built-in controls.
+
+**Hardware limits** — The initial blue layout is a local design. Applying replaces the complete lighting frame. Exit GG, Prism and other controllers before sending a frame. The app does not read existing colours or write lighting to onboard storage. Use **Use onboard lighting** to release RGB control, or reconnect USB. The OLED and RGB buttons report USB submission only. Physical output needs confirmation on each layout.
+
+Actuation and profile editing are under investigation. This preview does not program switches, bindings or onboard profiles. Keep a working copy of GG for features you still need. Newer models and TKL variants are excluded.
+
+## Run or build
+
+Use the single x64 executable from a [Windows build](https://github.com/alakangas/apex-pro-control/actions/workflows/windows.yml) or build with stable Rust MSVC and the Visual Studio C++ build tools.
+
+```powershell
+cargo test --locked
+cargo build --release --locked
+.\target\release\apex-pro-control.exe
+```
+
+The optional `--detect` argument exits with 0 for one matching board and 1 otherwise. Without hardware the editor still works offline. Closing the window ends the application. Delete the executable and any saved designs to remove it.
+
+[Product specification](docs/spec.md) · [Roadmap](docs/plan.md) · [Hardware references](docs/sources.md)
+
+Independent MIT-licensed project. No affiliation with SteelSeries.

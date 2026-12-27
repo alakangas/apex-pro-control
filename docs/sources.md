@@ -1,0 +1,7 @@
+# Implementation references
+
+The display encoders use the first-generation frame descriptions in [PeriHub's protocol notes](https://github.com/hex-dump/perihub/blob/main/docs/protocols/steelseries-apex.md). [Windows evidence](https://github.com/hex-dump/perihub/issues/111) covers ANSI hardware on firmware 4.16.8. The Nordic geometry is a separate approximation. The 112 transmitted identifiers cover regional alternatives and the media control.
+
+[SteelSeries OLED menu](https://support.steelseries.com/hc/en-us/articles/360030177951-Apex-Pro-Apex-Pro-TKL-Features-User-Manual) · [Rapid Trigger](https://support.steelseries.com/hc/en-us/articles/18742108024717-How-to-activate-Rapid-Trigger) · [Rapid Tap](https://steelseries.com/en-th/blog/how-to-use-rapid-tap-a-new-steelseries-keyboard-feature-1164)
+
+No vendor binaries, configuration databases or recorded USB traffic are distributed.
