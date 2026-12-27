@@ -203,7 +203,7 @@ impl profiles::Reader for SlotReader<'_> {
         self.0
             .send_feature_report(select)
             .map_err(|_| "Could not select profile data.")?;
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(20));
         let mut buf = [0; 643];
         let n = self
             .0
