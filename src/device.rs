@@ -4,6 +4,7 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
 pub enum Request {
     Detect,
+    Firmware,
     Feature(Box<[u8; 643]>),
     Restore,
 }
@@ -85,6 +86,29 @@ pub fn run(action: Request) -> Result<String, String> {
         .map_err(|_| "Cannot open the keyboard. Close other controllers and refresh.")?;
     match action {
         Request::Detect => unreachable!(),
+        Request::Firmware => {
+            let read = |led| -> Result<String, String> {
+                if device
+                    .write(&firmware_query(led))
+                    .map_err(|_| "Firmware query failed.")?
+                    != 65
+                {
+                    return Err("Incomplete query.".into());
+                }
+                let mut bytes = [0; 65];
+                let n = device
+                    .read_timeout(&mut bytes, 600)
+                    .map_err(|_| "No firmware response.")?;
+                parse_version(&bytes[..n])
+                    .map(str::to_owned)
+                    .ok_or_else(|| "Firmware version unavailable.".into())
+            };
+            return Ok(format!(
+                "Keyboard firmware {}   /   LED firmware {}",
+                read(false)?,
+                read(true)?
+            ));
+        }
         Request::Feature(bytes) => device
             .send_feature_report(&bytes[..])
             .map_err(|_| "Display transfer failed. Check USB and refresh.")?,
@@ -99,4 +123,19 @@ pub fn run(action: Request) -> Result<String, String> {
         }
     }
     Ok("Command sent • Check the keyboard. No profile was saved.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "Requires an attached Apex Pro with GG and other controllers exited"]
+    fn physical_display() {
+        println!("{}", run(Request::Firmware).unwrap());
+        let result = run(Request::Feature(Box::new(rgb(&[0x205070; 256]))));
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        let released = run(Request::Restore);
+        result.unwrap();
+        released.unwrap();
+    }
 }

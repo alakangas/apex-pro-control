@@ -37,6 +37,7 @@ enum Action {
     Apply,
     Restore,
     Refresh,
+    Firmware,
     Clear,
     Invert,
     Bitmap,
@@ -318,7 +319,14 @@ impl App {
         self.button(p, (278, 502, 150, 43), "Import BMP", Action::Bitmap, false);
         self.button(p, (838, 502, 206, 43), "Send to OLED", Action::Apply, true);
     }
-    fn guide(&self, p: &Paint) {
+    fn guide(&mut self, p: &Paint) {
+        self.button(
+            p,
+            (838, 496, 206, 43),
+            "Read firmware",
+            Action::Firmware,
+            false,
+        );
         let (title, rows) = if self.tab == 2 {
             (
                 "Adjust actuation on the keyboard",
@@ -363,7 +371,7 @@ impl App {
             p.label((170, y, 840, 40), b, 18, INK, false);
         }
         p.label(
-            (36, 496, 990, 44),
+            (36, 496, 780, 44),
             "Hardware guide only. This build cannot read or edit stored profiles.",
             17,
             DIM,
@@ -463,6 +471,7 @@ impl App {
             },
             Action::Clear => self.pixels.fill(0),
             Action::Invert => self.pixels.iter_mut().for_each(|v| *v = !*v),
+            Action::Firmware => self.submit(h, Request::Firmware),
             Action::Refresh => self.submit(h, Request::Detect),
             Action::Apply => self.submit(
                 h,

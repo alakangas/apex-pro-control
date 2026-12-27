@@ -145,7 +145,7 @@ mod tests {
         assert!(seen[100] && seen[50] && !seen[49]);
         let frame = rgb(&[0x1ac7ff; 256]);
         assert_eq!(&frame[..7], &[0, 58, 112, 4, 26, 199, 255]);
-        for chunk in frame[3..451].chunks_exact(4) {
+        for chunk in frame[3..451].as_chunks::<4>().0 {
             seen[chunk[0] as usize] = false;
         }
         assert!(!seen.contains(&true));
@@ -177,7 +177,7 @@ pub fn load_design(data: &[u8]) -> Option<(Colors, [u8; 640])> {
         return None;
     }
     let mut colors = [0; 256];
-    for (c, b) in colors.iter_mut().zip(body[..768].chunks_exact(3)) {
+    for (c, b) in colors.iter_mut().zip(body[..768].as_chunks::<3>().0) {
         *c = u32::from_be_bytes([0, b[0], b[1], b[2]]);
     }
     Some((colors, body[768..].try_into().ok()?))
@@ -191,4 +191,40 @@ fn designs_are_versioned() {
     assert!(load_design(&bytes[..100]).is_none());
     bytes[8] = b'2';
     assert!(load_design(&bytes).is_none());
+}
+
+pub fn firmware_query(led: bool) -> [u8; 65] {
+    let mut frame = [0; 65];
+    frame[1] = 0x90;
+    frame[2] = u8::from(led);
+    frame
+}
+pub fn parse_version(reply: &[u8]) -> Option<&str> {
+    let payload = match reply.len() {
+        64 => reply,
+        65 if reply[0] == 0 => &reply[1..],
+        _ => return None,
+    };
+    let end = payload.iter().position(|v| *v == 0)?;
+    let version = std::str::from_utf8(&payload[..end]).ok()?;
+    let mut parts = version.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|v| v.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(version)
+}
+#[test]
+fn firmware_only_accepts_dotted_replies() {
+    assert_eq!(firmware_query(true)[..3], [0, 144, 1]);
+    assert_eq!(firmware_query(false)[..3], [0, 144, 0]);
+    let mut reply = [0; 65];
+    reply[1..7].copy_from_slice(b"4.16.8");
+    assert_eq!(parse_version(&reply), Some("4.16.8"));
+    assert_eq!(parse_version(&reply[1..]), Some("4.16.8"));
+    assert!(parse_version(&reply[..5]).is_none());
+    reply[1] = 255;
+    assert!(parse_version(&reply).is_none());
 }
