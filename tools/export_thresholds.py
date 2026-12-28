@@ -58,4 +58,3 @@ if __name__ == "__main__":
                         help="Export this numbered cached config instead of GG's active one")
     args = parser.parse_args()
     export(args.database, args.destination, args.slot)
-

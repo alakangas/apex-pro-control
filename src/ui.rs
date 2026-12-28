@@ -56,6 +56,7 @@ type Area = (i32, i32, i32, i32);
 struct App {
     base: Option<(preview::Snapshot, Vec<u8>)>,
     keys: actuation::Editor,
+    pending_preview: bool,
     tracking: bool,
     tab: usize,
     colors: Colors,
@@ -73,7 +74,7 @@ struct App {
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
-        keys:actuation::Editor::new(),tracking:false,base:None,
+        keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false,
         tab: 0,
         colors: [0x60baff; 256],
         selected: [true; 256],
@@ -626,6 +627,11 @@ impl App {
                 self.status =
                     "Verified two matching reads per slot. Active slot is unknown.".into();
             }
+            Ok(Ok(device::Reply::Reapplied)) => {
+                self.pending_preview = false;
+                self.status =
+                    "Snapshot sent. Verify the setting on the keyboard. No profile saved.".into();
+            }
             Ok(Ok(device::Reply::Message(s))) => self.status = s,
             Ok(Err(e)) => {
                 self.base = None;
@@ -890,6 +896,20 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             s.drawing = None;
             s.tracking = false;
         }),
+        WM_CLOSE if APP.with_borrow(|s| s.pending_preview) => {
+            if MessageBoxW(
+                h,
+                w!(
+                    "A temporary actuation preview may still be active. Exiting sends no commands. Choose No to return and reapply the confirmed snapshot, or Yes to exit."
+                ),
+                w!("Exit Apex Pro Control?"),
+                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+            ) == IDYES
+            {
+                DestroyWindow(h);
+            }
+            return 0;
+        }
         WM_DESTROY => {
             PostQuitMessage(0);
             return 0;
@@ -1091,6 +1111,12 @@ unsafe fn bitmap_dialog(h: HWND) {
 unsafe fn import_base(h: HWND) {
     use std::io::Read;
     use std::os::windows::ffi::OsStringExt;
+    if APP.with_borrow(|s| s.pending_preview && s.base.is_some()) {
+        APP.with_borrow_mut(|s| {
+            s.status = "Reapply your current snapshot before loading another.".into()
+        });
+        return;
+    }
     let mut path = [0u16; 1024];
     let filter = wide("GG primary threshold snapshot\0*.apexbase\0");
     let mut of = OPENFILENAMEW {
@@ -1188,9 +1214,13 @@ unsafe fn confirm_preview(h: HWND, reapply: bool) {
     }
     APP.with_borrow_mut(|s| {
         if s.base.as_ref().is_some_and(|(_, path)| *path == id) {
+            if !reapply {
+                s.pending_preview = true;
+            }
             s.submit(
                 h,
                 Request::Preview {
+                    reapply,
                     expected_path: id,
                     map: Box::new(map),
                 },

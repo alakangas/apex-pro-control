@@ -5,6 +5,7 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 pub enum Request {
     Detect,
     Preview {
+        reapply: bool,
         map: Box<preview::Map>,
         expected_path: Vec<u8>,
     },
@@ -78,6 +79,7 @@ fn conflicts() -> Result<(), String> {
 }
 #[derive(Debug)]
 pub enum Reply {
+    Reapplied,
     Message(String),
     Slots(Vec<profiles::Summary>),
 }
@@ -133,7 +135,12 @@ pub fn run(action: Request) -> Result<Reply, String> {
             };
             let kbd = read(false)?;
             let leds = read(true)?;
-            if let Request::Preview { map, expected_path } = action {
+            if let Request::Preview {
+                map,
+                expected_path,
+                reapply,
+            } = action
+            {
                 if kbd != "4.16.8" || leds != "4.16.8" || expected_path != info.path().to_bytes() {
                     return Err("Keyboard or firmware changed. Reload the GG snapshot.".into());
                 }
@@ -141,6 +148,9 @@ pub fn run(action: Request) -> Result<Reply, String> {
                 device
                     .send_feature_report(&map.frame())
                     .map_err(|_| "Preview result unknown. Check the keyboard in GG.")?;
+                if reapply {
+                    return Ok(Reply::Reapplied);
+                }
                 return Ok(Reply::Message(
                     "Temporary command sent. Switch behaviour unverified. No profile saved.".into(),
                 ));
@@ -290,16 +300,17 @@ fn physical_primary_preview() {
     let baseline = snapshot.prepare(None).unwrap();
     assert_eq!(map.frame()[6..], baseline.frame()[6..]);
     let path = identity().unwrap();
-    let send = |data| {
+    let send = |data, reapply| {
         run(Request::Preview {
             expected_path: path.clone(),
+            reapply,
             map: Box::new(data),
         })
     };
-    let result = send(map);
+    let result = send(map, false);
     if result.is_ok() {
         std::thread::sleep(std::time::Duration::from_secs(2));
-        send(baseline).expect("Reapply failed. Check the original profile in GG.");
+        send(baseline, true).expect("Reapply failed. Check the original profile in GG.");
     }
     result.expect("Temporary transfer failed. Check original profile in GG.");
 }
