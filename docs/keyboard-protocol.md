@@ -2,6 +2,22 @@
 
 These observations are scoped to wired **1038:1610**, keyboard and LED firmware **4.16.8**, Windows 11 and GG 126. They are not a manufacturer's specification. Report lengths below include the Windows report ID at offset zero. Unless stated otherwise, byte values use hexadecimal, lengths and offsets use decimal, and unused bytes are zero.
 
+## Coverage on the original full-size model
+
+| Capability | Evidence | Missing verification |
+|---|---|---|
+| USB identity and firmware | Windows descriptor and two version replies | Other firmware revisions |
+| Direct RGB and release | Device accepted both commands | Visual key placement, hardware brightness and stored effects |
+| OLED bitmap | Documented format and tested encoder | Physical output and stored animations |
+| Profile reads | Reproduced both families on five slots | Independent active-slot query and reliable readiness indicator |
+| Primary actuation | Two conversion tables, three offline report matches, temporary hardware transfer and reapply | Active map without a snapshot, physical travel and persistence |
+| Stored actuation | Candidate arrays and mode-dependent behaviour | Complete switch index mapping and field semantics |
+| Profile saves | Staged bytes compared to subsequent reads | Safe regeneration, recovery and handling interrupted writes |
+| Rapid Trigger, Rapid Tap, protection, dual actuation | Full-size settings and UI evidence | Independent commands, readback and persistence |
+| Bindings, macros, wheel and idle lighting | Settings and application paths identified | Device-specific encoding and storage |
+
+The compiled Engine save path, inspected separately with Ghidra, passes configuration data to a registered model-specific handler. The generic serializer alone does not define the keyboard's full storage format. The [40-point lookup](primary-actuation.csv) and [legacy conversions](legacy-actuation.csv) come from the full-size UI and migration rules. The read and preview formats were checked independently against this board.
+
 ## Transport
 
 Only USB interface 1, vendor collection FFC0:0001. Windows input and output lengths are 65 bytes each, with 643-byte feature reports. Report ID 00. The Windows HID backend may strip the zero ID on input. Do not send control traffic on FFC1 or keyboard input collections. Use one controller at a time.
