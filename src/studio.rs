@@ -109,8 +109,74 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     }
     c
 }
+/// Static paint keeps its own stops so editing a fill never retints a reaction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaintRamp {
+    pub len: usize,
+    pub stops: [(u8, u32); 64],
+    pub angle: u16,
+    pub offset: u8,
+}
+impl PaintRamp {
+    pub fn from_colours(colours: &[u32]) -> Self {
+        assert!((2..=64).contains(&colours.len()));
+        let mut r = Self {
+            len: colours.len(),
+            stops: [(0, 0); 64],
+            angle: 0,
+            offset: 35,
+        };
+        for (i, &c) in colours.iter().enumerate() {
+            r.stops[i] = ((i * 255 / (colours.len() - 1)) as u8, c);
+        }
+        r
+    }
+    pub fn sample(&self, t: f32) -> u32 {
+        let x = t.clamp(0., 1.) * 255.;
+        let mut last = self.stops[0];
+        for &(q, c) in &self.stops[1..self.len] {
+            if x < q as f32 {
+                return mix(last.1, c, (x - last.0 as f32) / (q - last.0) as f32);
+            }
+            last = (q, c);
+        }
+        last.1
+    }
+    pub fn palette(&mut self, i: usize) {
+        let colours = Self::from_colours(&PALETTES[i].1);
+        self.stops = colours.stops;
+        self.len = colours.len;
+    }
+    pub fn insert(&mut self) -> Option<usize> {
+        if self.len >= 64 {
+            return None;
+        }
+        let j = self.stops[..self.len]
+            .windows(2)
+            .enumerate()
+            .max_by_key(|(_, w)| w[1].0 - w[0].0)?
+            .0;
+        let pos = self.stops[j].0 + (self.stops[j + 1].0 - self.stops[j].0) / 2;
+        let c = self.sample(pos as f32 / 255.);
+        self.stops.copy_within(j + 1..self.len, j + 2);
+        self.stops[j + 1] = (pos, c);
+        self.len += 1;
+        Some(j + 1)
+    }
+    pub fn remove(&mut self, j: usize) {
+        if self.len <= 2 || j >= self.len {
+            return;
+        }
+        self.stops.copy_within(j + 1..self.len, j);
+        self.len -= 1;
+        self.stops[self.len] = (0, 0);
+        self.stops[0].0 = 0;
+        self.stops[self.len - 1].0 = 255;
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brush {
+    pub ramp: Option<PaintRamp>,
     pub mode: usize,
     pub stops: [u32; 2],
     pub direction: usize,
@@ -167,7 +233,51 @@ pub const PALETTES: [(&str, [u32; 7]); 8] = [
     ),
 ];
 impl Brush {
-    pub fn sample(self, t: f32) -> u32 {
+    pub fn modernize(&mut self, scene: &Scene) {
+        if self.ramp.is_some() {
+            return;
+        }
+        let mut r = match self.mode {
+            3 => PaintRamp::from_colours(&PALETTES[self.preset].1),
+            4 | 5 => {
+                let mut r = PaintRamp::from_colours(&scene.stops);
+                for (s, x) in r.stops.iter_mut().zip(scene.points) {
+                    s.0 = ((x as u16 * 255 + 50) / 100) as u8;
+                }
+                r
+            }
+            _ => PaintRamp::from_colours(&self.stops),
+        };
+        r.angle = [0, 90, 45, 315][self.direction];
+        if matches!(self.mode, 2 | 5) {
+            r.offset = 0;
+        }
+        self.mode = match self.mode {
+            0 => 0,
+            2 | 5 => 2,
+            _ => 1,
+        };
+        self.ramp = Some(r);
+    }
+    pub fn colour(&self, i: usize) -> u32 {
+        if self.mode != 0
+            && let Some(r) = &self.ramp
+        {
+            return r.stops[i.min(r.len - 1)].1;
+        }
+        self.stops[i.min(1)]
+    }
+    pub fn set_colour(&mut self, i: usize, c: u32) {
+        if self.mode != 0
+            && let Some(r) = &mut self.ramp
+        {
+            r.stops[i.min(r.len - 1)].1 = c;
+        } else {
+            self.stops[i.min(1)] = c;
+        }
+    }
+
+    pub fn sample(&self, t: f32) -> u32 {
         if self.mode == 0 {
             return self.stops[0];
         }
@@ -176,6 +286,9 @@ impl Brush {
             let f = t.clamp(0., 1.) * 6.;
             let i = (f as usize).min(5);
             return mix(wheel[i], wheel[i + 1], f - i as f32);
+        }
+        if let Some(r) = &self.ramp {
+            return r.sample(t);
         }
         mix(self.stops[0], self.stops[1], t)
     }
@@ -213,10 +326,34 @@ impl Brush {
             d = d.max(y);
         }
         let mut points = Vec::new();
+        let (sin, cos) = self
+            .ramp
+            .map_or((0., 1.), |r| (r.angle as f32).to_radians().sin_cos());
+        let dx = (r - l) / 8.;
+        let dy = (d - u) / 2.;
+
         for (id, x, y) in keys {
             let a = if r == l { 0.5 } else { (x - l) / (r - l) };
             let b = if d == u { 0.5 } else { (y - u) / (d - u) };
-            let v = if self.mode == 2 || self.mode == 5 {
+            let v = if let Some(ramp) = self.ramp
+                && self.mode <= 2
+            {
+                let x = (a - 0.5) * dx;
+                let y = (b - 0.5) * dy;
+                if self.mode == 2 {
+                    let distance = if dx == 0. {
+                        dy * sin.abs()
+                    } else if dy == 0. {
+                        dx * cos.abs()
+                    } else {
+                        (dx / cos.abs()).min(dy / sin.abs())
+                    };
+                    let radius = distance * ramp.offset as f32 / 200.;
+                    (x - cos * radius).hypot(y - sin * radius)
+                } else {
+                    x * cos + y * sin
+                }
+            } else if self.mode == 2 || self.mode == 5 {
                 (a - 0.5).hypot(b - 0.5)
             } else {
                 match self.direction {
@@ -231,7 +368,11 @@ impl Brush {
         let lo = points.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
         let hi = points.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
         for (id, v) in points {
-            layer[id] = sample((v - lo) / (hi - lo).max(f32::EPSILON))
+            layer[id] = sample(if hi - lo < 0.00001 {
+                0.
+            } else {
+                (v - lo) / (hi - lo)
+            })
         }
     }
 }
@@ -395,10 +536,15 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let owned = self
+        let painted = self
             .stack
             .iter()
-            .any(|l| l.local.iter().any(Option::is_some));
+            .any(|l| l.brush.is_some_and(|b| b.ramp.is_some()));
+        let owned = painted
+            || self
+                .stack
+                .iter()
+                .any(|l| l.local.iter().any(Option::is_some));
         let extended = owned
             || self.idle.is_some()
             || self.stack.iter().any(|l| {
@@ -409,7 +555,14 @@ impl Studio {
             });
         let mut b = if extended {
             let (delay, level) = self.idle.unwrap_or((0, 100));
-            let mut b = if owned { b"APC1610vA" } else { b"APC1610v9" }.to_vec();
+            let mut b = if painted {
+                b"APC1610vB"
+            } else if owned {
+                b"APC1610vA"
+            } else {
+                b"APC1610v9"
+            }
+            .to_vec();
             b.extend([delay, level]);
             b
         } else {
@@ -445,6 +598,19 @@ impl Studio {
                     b.extend([brush.mode as u8, brush.preset as u8, brush.direction as u8]);
                     for c in brush.stops {
                         b.extend(c.to_be_bytes());
+                    }
+                    if painted {
+                        if let Some(r) = brush.ramp {
+                            b.push(r.len as u8);
+                            b.extend(r.angle.to_le_bytes());
+                            b.push(r.offset);
+                            for &(pos, c) in &r.stops[..r.len] {
+                                b.push(pos);
+                                b.extend(&c.to_be_bytes()[1..]);
+                            }
+                        } else {
+                            b.push(0);
+                        }
                     }
                 } else {
                     b.push(255);
@@ -484,7 +650,8 @@ impl Studio {
             brightness: 100,
             idle: None,
         };
-        let owned = bytes.starts_with(b"APC1610vA");
+        let painted = bytes.starts_with(b"APC1610vB");
+        let owned = painted || bytes.starts_with(b"APC1610vA");
         let global = owned || bytes.starts_with(b"APC1610v9");
         let unified = global || bytes.starts_with(b"APC1610v8");
         let compositing = unified || bytes.starts_with(b"APC1610v7");
@@ -581,7 +748,40 @@ impl Studio {
                             {
                                 return None;
                             }
+                            let mut ramp = None;
+                            if painted {
+                                let (&n, rest) = tail.split_first()?;
+                                tail = rest;
+                                if n != 0 {
+                                    if !(2..=64).contains(&n) || mode > 2 {
+                                        return None;
+                                    }
+                                    let (data, rest) = tail.split_at_checked(3 + n as usize * 4)?;
+                                    tail = rest;
+                                    let mut r = PaintRamp {
+                                        len: n as usize,
+                                        angle: u16::from_le_bytes([data[0], data[1]]),
+                                        offset: data[2],
+                                        stops: [(0, 0); 64],
+                                    };
+                                    for (stop, v) in
+                                        r.stops.iter_mut().zip(data[3..].chunks_exact(4))
+                                    {
+                                        *stop = (v[0], u32::from_be_bytes([0, v[1], v[2], v[3]]));
+                                    }
+                                    if r.angle > 360
+                                        || r.offset > 100
+                                        || r.stops[0].0 != 0
+                                        || r.stops[r.len - 1].0 != 255
+                                        || r.stops[..r.len].windows(2).any(|s| s[0].0 >= s[1].0)
+                                    {
+                                        return None;
+                                    }
+                                    ramp = Some(r);
+                                }
+                            }
                             layer.brush = Some(Brush {
+                                ramp,
                                 mode: mode as usize,
                                 preset: cfg[0] as usize,
                                 direction: cfg[1] as usize,
@@ -923,6 +1123,7 @@ mod tests {
             mask[i] = true
         }
         let mut b = Brush {
+            ramp: None,
             mode: 1,
             stops: [0, 0xffffff],
             direction: 0,
@@ -971,4 +1172,56 @@ fn precise_timing_round_trip() {
     assert_eq!(Studio::decode(&bytes).unwrap().0, s);
     bytes[20] = 9;
     assert!(Studio::decode(&bytes).is_none());
+}
+
+#[test]
+fn static_ramp_geometry_and_persistence() {
+    let mut s = Studio::default();
+    let mut b = Brush {
+        mode: 1,
+        stops: [0xff0000, 0x0000ff],
+        direction: 0,
+        preset: 0,
+        ramp: None,
+    };
+    b.modernize(&s.layer(0).scene);
+    let mut mask = [false; 256];
+    for id in [4, 22, 7] {
+        mask[id] = true;
+    }
+    b.apply(s.layer_mut(0), &mask);
+    assert_eq!([s.frame()[4], s.frame()[7]], [0xff0000, 0x0000ff]);
+    b.ramp.as_mut().unwrap().angle = 180;
+    b.apply(s.layer_mut(0), &mask);
+    assert_eq!([s.frame()[4], s.frame()[7]], [0x0000ff, 0xff0000]);
+    b.mode = 2;
+    b.ramp.as_mut().unwrap().offset = 0;
+    b.apply(s.layer_mut(0), &mask);
+    assert_eq!(s.frame()[22], 0xff0000);
+    b.ramp.as_mut().unwrap().offset = 100;
+    b.apply(s.layer_mut(0), &mask);
+    assert_eq!(s.frame()[4], 0xff0000);
+    let r = b.ramp.as_mut().unwrap();
+    r.palette(2);
+    r.angle = 317;
+    r.offset = 83;
+    for _ in 7..64 {
+        assert!(r.insert().is_some());
+    }
+    assert!(r.insert().is_none());
+    b.apply(s.layer_mut(0), &mask);
+    let file = s.encode(&[3; 640]);
+    assert!(file.starts_with(b"APC1610vB"));
+    assert_eq!(Studio::decode(&file), Some((s.clone(), [3; 640])));
+    let mut invalid = file;
+    let start = invalid
+        .windows(4)
+        .position(|v| v == [64, 61, 1, 83])
+        .unwrap();
+    for (index, value) in [(0, 1), (2, 2), (3, 101), (4, 123), (8, 0)] {
+        let old = invalid[start + index];
+        invalid[start + index] = value;
+        assert!(Studio::decode(&invalid).is_none());
+        invalid[start + index] = old;
+    }
 }

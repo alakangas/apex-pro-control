@@ -45,6 +45,7 @@ impl App {
         self.slot = self.slot.min(n - 1);
         if let Some(brush) = self.studio.layer(self.slot).brush {
             self.brush = brush;
+            self.brush.modernize(self.studio.slot(self.slot));
             self.stop = 0;
         }
         let pos = n - 1 - self.slot;

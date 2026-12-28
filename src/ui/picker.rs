@@ -15,14 +15,14 @@ pub(super) enum Pick {
 pub(super) struct Picker {
     colour: u32,
     original: u32,
-    hue: f32,
-    sat: f32,
-    value: f32,
+    pub(super) hue: f32,
+    pub(super) sat: f32,
+    pub(super) value: f32,
     hex: String,
     replace: bool,
     pub drag: Option<Pick>,
 }
-fn hsv(h: f32, s: f32, v: f32) -> u32 {
+pub(super) fn hsv(h: f32, s: f32, v: f32) -> u32 {
     let f = |i: f32| {
         let k = (i + h * 6.).rem_euclid(6.);
         (255. * v * (1. - s * k.min(4. - k).clamp(0., 1.))).round() as u32
@@ -96,6 +96,7 @@ impl Picker {
             Pick::Sample(i) => {
                 let x0 = 53 + (i % 4) as i32 * 246;
                 let b = studio::Brush {
+                    ramp: None,
                     mode: 3,
                     preset: i,
                     direction: 0,
@@ -153,7 +154,7 @@ impl App {
     pub(super) fn begin_colour(&mut self) {
         let a = self.studio.slot(self.slot);
         let c = if !self.effect_picker {
-            self.brush.stops[self.stop]
+            self.brush.colour(self.stop)
         } else if self.tracks {
             self.track_data()
                 .map_or(0, |(_, _, e)| e.stops[self.node.min(e.stops.len() - 1)].1)
@@ -174,7 +175,8 @@ impl App {
         let a = copy.slot_mut(self.slot);
         if !self.effect_picker {
             let mut brush = self.brush;
-            brush.stops[self.stop] = c;
+            brush.modernize(a);
+            brush.set_colour(self.stop, c);
             brush.apply(copy.layer_mut(self.slot), &self.selected);
         } else if self.tracks {
             if let Some(part) = self.edit_part(copy) {
@@ -324,8 +326,24 @@ impl App {
         p.fill((926, 477, 99, 47), c, 12);
         self.controls
             .push(((819, 477, 99, 47), Action::Pick(Reset)));
-        p.label((819, 535, 198, 28), "Recent colours", 15, DIM, false);
-        for (i, &v) in self.recent.iter().chain(PALETTE.iter()).take(5).enumerate() {
+        p.label(
+            (819, 535, 198, 28),
+            if self.recent.is_empty() {
+                "Quick colours"
+            } else {
+                "Recent colours"
+            },
+            15,
+            DIM,
+            false,
+        );
+        for (i, &v) in self
+            .recent
+            .iter()
+            .chain([0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0].iter())
+            .take(5)
+            .enumerate()
+        {
             let area = (822 + i as i32 * 43, 570, 30, 30);
             p.fill(area, v, 30);
             self.controls.push((area, Action::Pick(Recent(v))));

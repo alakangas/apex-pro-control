@@ -8,15 +8,19 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Scroll over the keyboard or use **− / +** to tilt from 0° to 55°. Click the angle to reset to 40°. **Full colour** fills the key tops. **Black caps** restores the translucent skirt and lit legends. Both views use the same positions and selection. These session controls leave the saved design and keyboard output unchanged. [Full-colour example](docs/full-colour.png) · [Dimensions and approximations](docs/sources.md#physical-keyboard-preview)
 
-For a cool white wash with cyan and lilac edges, select **All**, then choose **Presets** in Colour and click **Frost**. [Frost preview](docs/frost.png)
+Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. **Solid**, **Linear** and **Radial** immediately paint the selection. Click the active style again to reuse the current brush on another selection. A single Ctrl+Z reverses a whole drag. **Mirror keyboard** controls whether the preview also goes to the hardware.
 
-Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
+* **Solid** uses a single colour. Click **Edit #…** or the large colour sample for the picker. Choose a pure hue, white or black from the dots, drag across the spectrum or sample a named palette strip. Use Saturation and Brightness to refine the colour. The top brightness slider affects the entire keyboard.
+* **Linear** moves from the first stop to the last along the arrow. Drag the dial or angle slider. Scroll by one degree or hold Shift to scroll by ten. Zero points right and 90° points down.
+* **Radial** starts at the centre and changes with distance. **Offset** moves the centre in the direction of the arrow. A centred circle looks the same at every angle. [Radial controls](docs/radial.png)
+
+The eight named strips work in all three styles. With a gradient, click a strip to load all seven colours while retaining the shape and angle. For a cool white wash with cyan and lilac edges, select **All**, choose **Linear** and click **Frost**. [Frost preview](docs/frost.png)
 
 Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, press **F2** to rename, or use the tools under the stack to move, duplicate or remove it. Scroll over the list for more layers. The eye controls visibility. **Solo** isolates a layer and **Select keys** recalls its coverage. Erase exposes lower layers. Painting black with Normal blending at full opacity turns the LEDs off.
 
-**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 14 opens versions 1–10. Compositions use version 10 (APC1610vA). Designs without compositions continue to use versions 8 or 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
+**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 15 reads versions 1–11. The new brushes use version 11 (APC1610vB). Files without these brushes retain the version 8–10 encodings. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
 
-**Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
+**Edit #…** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
 **Motion** sits beside Colour. Choose a breathing effect, sweep or ripple, then set the cycle and direction. Layer opacity affects only that layer. Keyboard brightness scales the final frame. Play, pause, restart, drag the timeline or step forward by 10 ms.
 
@@ -28,9 +32,9 @@ Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, 
 
 ## Layer lighting
 
-Select a layer on the right. **Colour** controls its usual appearance. Choose a solid or two-colour brush, eight presets, a five-stop gradient or an animation. Painting replaces the colours of the selected keys. An animation draws over the layer’s paint on its assigned keys. Choosing a paint brush reveals the stored paint again.
+Select a layer on the right. **Colour** paints its selected keys. **Motion** changes layer brightness over time. **Reaction** responds to key events. A painted gradient has 2–64 stops independent of reaction colours. Click a stop to edit it or drag an inner stop to move it. The controls beside the ramp insert a stop in the widest gap, remove the selected stop or reverse the ramp.
 
-**Gradient · linear** and **Gradient · radial** paint a still. Drag an inner stop along the ramp and click its hex value to edit the colour. **Animated gradient** moves those colours across the board. Choose Across, Down, Radial, Slant, Spin or Mirror. Select one key and click **Origin from selection** to centre the effect there. Speed, scale, opacity and direction control the animation and idle artwork independently of the layer’s brightness pulse. [Gradient controls](docs/gradient.png)
+**Browse presets → Custom gradient** opens the earlier five-stop animated fill. It shares its ramp with gradient reactions. Choose Across, Down, Radial, Slant, Spin or Mirror. Select one key and click **Origin from selection** to centre the effect there. Speed, scale, opacity and direction control the animation and idle artwork independently of the layer’s brightness pulse. [Gradient controls](docs/gradient.png)
 
 **Browse presets** opens the [gallery](docs/gallery.png). Hover to audition, choose one to replace this layer’s fill or press Esc to cancel. Imported colour presets open as editable copies. The activity preset uses digital presses. Choose **New composition** on a painted layer to start from scratch. [Editor specification and roadmap](docs/rgb-editor.md)
 
@@ -51,7 +55,7 @@ Use **Blend** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Differ
 
 For a ripple that starts on WASD and travels over the whole board, select **WASD** above the keyboard. Choose **Reaction → Ripple**, **Start on → Press**, **From keys → Use selected keys** and **Light up → Use all keys**. Click **Test** to simulate the event or press a trigger key while playing. You can also start a reaction on release or both edges. [Key assignments](docs/triggers.png)
 
-Fade affects the pressed key, Line sweeps along an axis, Ripple spreads outwards and Flash lights the assigned area. Choose solid, two colours or a gradient, then set the blend, duration, repetitions and strength. Line and Ripple also have range and width. A gradient reaction follows the same five colour stops as the layer’s gradient. Editing a shared stop changes both. [Reaction settings](docs/dynamics.png)
+Fade affects the pressed key, Line sweeps along an axis, Ripple spreads outwards and Flash lights the assigned area. Choose solid, two colours or a gradient, then set the blend, duration, repetitions and strength. Line and Ripple also have range and width. A gradient reaction shares five stops with the animated gradient. Static paint and composition parts have their own colours. [Reaction settings](docs/dynamics.png)
 
 **Duration** runs from 10 to 3,000 ms per repeat. **Delay** runs from 0 to 3,000 ms before the first repeat. Use a dropdown for common times, scroll over either field for 1 ms steps or hold Shift while scrolling for 10 ms. Drag **Fade curve** left for a fast initial drop, centre for linear decay or right for a longer hold. The graph shows remaining intensity. The wheel adjusts it by one point. Wave speed and gradient progression still follow elapsed time. Try 120 ms for a short visible fade. Very short effects can fall between firmware updates.
 
