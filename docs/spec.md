@@ -44,3 +44,9 @@ Offer local fade, row wave and radial ripple triggered by real presses or delibe
 ## Animation preview and direct lighting stability
 
 Offer a local-only animated library browser. Audition scenes on the full layout without changing the saved design or sending audition frames over USB. Provide a seekable timeline, step controls and an unambiguous indication of whether playback is local or on the device. Preserve the committed design on cancel. Allow non-destructive edits to imported tracks independent of the private library. Verify static output with repeated byte comparisons and separate observed hardware checks for direct mode, continuous updates and release. Keep experimental lighting behavior separate from flash writes.
+
+## Stored mode, Hall input and scene controls
+
+Read the version-15 primary selector and global index separately from the cached map. Verify both repeatability and the settings checksum. Gate temporary writes on matching stored per-key settings. Exclude Left Windows from editing. Keep digital input distinct from any opt-in, hardware-validated relative Hall monitor. Never infer millimetres from ADC readings.
+
+Provide direct stop dragging for the custom gradient, additional spatial mappings, and editable reaction colour progression, direction and width. Keep existing version 1–4 designs readable. Review native renders and compare offline scene results before publication.

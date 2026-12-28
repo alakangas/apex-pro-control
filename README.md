@@ -8,7 +8,7 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it locally, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
-Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Versions 1 through 3 still open. New designs use version 4 and require preview 6 or later. A legacy media-button gradient origin maps to the adjacent numpad minus key.
+Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Versions 1 through 4 still open. New designs use version 5 and require preview 7 or later. A legacy media-button gradient origin maps to the adjacent numpad minus key.
 
 **Motion effects** animates a layer with a 1–16 second cycle. Try breathing, horizontal or vertical sweeps and radial ripples. Preview, pause or step by 0.1 seconds locally. **Apply one frame** sends a still. **Play on keyboard** starts a temporary session targeting 20 frames per second. During playback committed colour edits go live. Stop playback before opening files or making other device changes. Stopping, leaving Lighting or closing the app requests a return to onboard RGB. Reconnect USB if interrupted. [Motion controls](docs/motion.png)
 
@@ -27,36 +27,42 @@ Click the scene name in Base or Idle to browse nine animated thumbnails per page
 Imported scenes with editable tracks show **Edit tracks**. Switch between foreground, mask and background tracks, adjust timing, drag stops along the gradient and edit colours or mask values. Changes stay in your design. [Track editor](docs/tracks.png)
 
 - **Base** combines a spatial recipe with the painted design. Use Painted layers to return to the manual layout.
-- **Reactive** offers per-key Fade, row Line, radial Ripple and whole-area Flash. Set colour, duration, repetitions, travel range and strength. Flash can affect many keys at once.
+- **Reactive** offers per-key Fade, row Line, radial Ripple and whole-area Flash. Set colour, duration, repetitions, travel range and strength. Flash can affect many keys at once. Open **Colour & motion** to blend a solid, two-colour fade or five-stop gradient using Normal, Add or Screen. Set wave width and choose a single row, a column, or a full sweep in either axis. [Reaction controls](docs/dynamics.png)
 - **Idle** switches after a configurable wait. Preview idle forces that state until a press. The timer tracks keyboard activity observed during playback.
-- **Gradient** edits a custom Base. Choose a shape, choose one of five swatches and use Colour. The three inner stops can move. Select one key as the origin. Opacity, speed, scale and reverse are shared by Base and Idle. [Gradient controls](docs/gradient.png)
+- **Gradient** edits a custom Base. Choose a shape, choose one of five swatches and use Colour. Drag the three inner stops along the ramp. Across, Down, Radial, Slant, Spin and Mirror use the same ramp. When reactions use Gradient, dragging or recolouring a stop preserves the current base. Pick a shape to set the base to the custom gradient. Select one key as the origin. Opacity, speed, scale and reverse are shared by Base and Idle. [Gradient controls](docs/gradient.png)
 
 Each of Base, Reactive and Idle has its own affected keys. Select keys above, then press **Use selected keys** in the appropriate panel. The reaction mask limits which LEDs respond. A press outside that set can still launch a wave.
 
-By default, reactions use Windows key events in the focused window. For games, click **Focused window only** to opt into **Apex in background**, then start keyboard playback. Windows Raw Input supplies keyboard events during that session. The app checks for USB 1038:1610 before mapping a position. It keeps short-lived effect events in memory without translating them to text or saving them. Stop playback to unregister. Leaving Lighting clears the opt-in. The activity heatmap represents presses. Continuous analog displacement remains unavailable.
+By default, reactions use Windows key events in the focused window. For games, click **Focused window only** to opt into **Apex in background**, then start keyboard playback. Windows Raw Input supplies keyboard events during that session. The app checks for USB 1038:1610 before mapping a position. It keeps short-lived effect events in memory without translating them to text or saving them. Stop playback to unregister. Leaving Lighting clears the opt-in. The activity heatmap represents presses. The lighting engine uses digital events.
 
 The public build includes original scenes. [Private scene libraries and compatibility](docs/scenes.md) explains the optional offline importer and reference tests.
 
 ## Live key test
 
-In Actuation choose **Test keys**. Held positions light up in amber. A two-second timeline shows the three most recent or held switches and their hold times in milliseconds. Esc, switching tabs or leaving the window ends the test. This uses focused Windows key events from any keyboard, without a global hook or saved history. OS shortcuts, remaps, AltGr and the SteelSeries key can affect which events Windows delivers. Distances are cached or staged values. Continuous analog switch travel is still unverified. [Example with two simulated presses](docs/key-test.png)
+In Actuation choose **Test keys**. Held positions light up in amber. A two-second timeline shows the three most recent or held switches and their hold times in milliseconds. Esc, switching tabs or leaving the window ends the test. This uses focused Windows key events from any keyboard, without a global hook or saved history. OS shortcuts, remaps, AltGr and the SteelSeries key can affect which events Windows delivers. Distances are cached or staged values.  [Example with two simulated presses](docs/key-test.png)
+
+### Live Hall monitor
+
+Close GG and other controllers. In **Actuation**, select one switch, leave it released and click **Hall monitor**. Wait a second and push gently. The bar and graph show the positive change in filtered sensor counts from the median of the first nine readings. Amber indicates a Windows key-down event at display time. The labelled millimetres on the keys are configured settings. The graph has no millimetre calibration. Esc, a tab change, focus loss or 60 seconds ends this foreground-only test. The app keeps the latest 100 readings in memory and discards them on stop. One physical A-key test confirmed a pronounced increase and return towards rest. Remaining key positions follow the firmware map.
+
+![Live Hall monitor with simulated data](docs/hall.png)
 
 ## Linked profiles
 
-With GG and Prism closed, choose **Profiles → Read all slots**. Use **Link GG snapshot** once per slot with a [matching export](docs/actuation.md). On subsequent reads, **Edit actuation** appears for matching slots. The app displays cached distances and checks the stored profile again before sending a temporary preview. Select the corresponding config on the keyboard first. Keep the private Profiles folder beside the executable when upgrading.
+With GG and Prism closed, choose **Profiles → Read all slots**. Use **Link GG snapshot** once per slot with a [matching export](docs/actuation.md). On subsequent reads, **Edit actuation** appears for matching slots. The app displays stored mode and global label separately from cached distances. Only matching per-key slots support experimental temporary preview. Global-mode slots and standalone snapshots support local edits only. Select the corresponding config on the keyboard first. Keep the private Profiles folder beside the executable when upgrading.
 
 ## Current source
 
-- In **Actuation**, select one or several keys, set a target in 0.1 mm steps and click **Set selected keys**. Ctrl-click adds keys. Use the arrow keys to fine-tune the target. Save and reopen a sparse local `.apexkeys` draft. Unassigned keys stay untouched. [Experimental temporary preview](docs/actuation.md) requires a complete GG snapshot and explicit confirmation.
+- In **Actuation**, select one or several keys, set a target in 0.1 mm steps and click **Set selected keys**. Ctrl-click adds keys. Use the arrow keys to fine-tune the target. Save and reopen a sparse local `.apexkeys` draft. Unassigned keys stay untouched. [Experimental temporary preview](docs/actuation.md) requires a matching linked per-key slot and explicit confirmation.
 - Detect the keyboard and check for common conflicting controllers.
 - Design per-key RGB lighting. Select a key, Ctrl-click for multiple keys, or choose All, WASD, Arrows or Pad. Pick a colour or turn those keys off. Ctrl+Z undoes up to 32 preview edits across both displays.
 - Draw a monochrome OLED image or import a BMP. For best results use a 128 × 40 bitmap. Drag from an unlit pixel to draw or a lit one to erase.
 - Save and reopen both displays in one local `.apexdesign` file. Loading changes only the preview.
-- Read all five onboard slots on firmware 4.16.8 with GG closed. The [read-only inspector](docs/profile-reads.md) verifies two complete reads, then shows profile names and format versions. Read keyboard and LED controller firmware on demand with GG closed.
+- Read all five onboard slots on firmware 4.16.8 with GG closed. The [read-only inspector](docs/profile-reads.md) verifies two complete reads and the settings checksum, then shows profile names and sensitivity modes. Read keyboard and LED controller firmware on demand with GG closed.
 
 **Hardware limits** — The initial Aurora layout is a local design. Applying replaces the complete lighting frame. Exit GG, Prism and other controllers before sending a frame. The app does not read existing colours or write lighting to onboard storage. Use **Restore onboard RGB** to release RGB control, or reconnect USB. The OLED and RGB buttons report USB submission only. Physical output needs confirmation on each layout.
 
-Temporary primary actuation is experimental and cannot read back live switch distances. Left Windows edits are blocked. No persistent profile or binding writes are included. Keep a working copy of GG for features you still need. Newer models and TKL variants are excluded.
+Direct lighting can pulse in brightness on firmware 4.16.8. The same issue was observed in GG Prism with the same solid colour. Temporary primary actuation is experimental and cannot read back live switch distances. Left Windows edits are blocked. No persistent profile or binding writes are included. Keep a working copy of GG for features you still need. Newer models and TKL variants are excluded.
 
 ## Run or build
 

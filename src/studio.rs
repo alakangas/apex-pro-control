@@ -195,9 +195,12 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let mut b = b"APC1610v4".to_vec();
+        let mut b = b"APC1610v5".to_vec();
         self.scene.encode(&mut b);
         self.scene.encode_edits(&mut b);
+        let a = &self.scene;
+        b.extend(a.end_tint.to_be_bytes());
+        b.extend([a.colour_mode, a.direction, a.width, a.blend]);
         b.push(self.brightness);
         for i in 0..3 {
             b.extend([
@@ -220,7 +223,23 @@ impl Studio {
             s.layers[0] = colors;
             return Some((s, pixels));
         }
-        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
+        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v5") {
+            s.scene = crate::scene::Scene::decode(&mut tail)?;
+            s.scene.decode_edits(&mut tail)?;
+            let (options, body) = tail.split_at_checked(8)?;
+            let a = &mut s.scene;
+            a.end_tint = u32::from_be_bytes(options[..4].try_into().ok()?);
+            [a.colour_mode, a.direction, a.width, a.blend] = options[4..].try_into().ok()?;
+            if a.end_tint > 0xffffff
+                || a.colour_mode > 2
+                || a.direction > 3
+                || !(1..=16).contains(&a.width)
+                || a.blend > 2
+            {
+                return None;
+            }
+            body
+        } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
             s.scene = crate::scene::Scene::decode(&mut tail)?;
             s.scene.decode_edits(&mut tail)?;
             tail
@@ -278,6 +297,24 @@ mod tests {
                 assert_eq!(crate::rgb(&st.at(ms)), expected);
             }
         }
+    }
+    #[test]
+    fn reaction_options_preserve_legacy_defaults() {
+        let mut st = INITIAL;
+        st.scene.shape = 5;
+        st.scene.direction = 3;
+        st.scene.colour_mode = 2;
+        st.scene.width = 9;
+        st.scene.blend = 1;
+        let mut b = st.encode(&[0; 640]);
+        assert_eq!(Studio::decode(&b).unwrap().0, st);
+        let tail = b.len() - (1 + 3 * (5 + 1024) + 640);
+        b[tail - 2] = 0;
+        assert!(Studio::decode(&b).is_none());
+        let mut legacy = INITIAL.encode(&[0; 640]);
+        legacy.drain(tail - 8..tail);
+        legacy[8] = b'4';
+        assert_eq!(Studio::decode(&legacy).unwrap().0, INITIAL);
     }
     #[test]
     fn scene_round_trip() {

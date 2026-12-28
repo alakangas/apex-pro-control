@@ -24,15 +24,15 @@ python tools/export_thresholds.py "$HOME\Documents\typing.apexbase"
 
 Exit competing controllers. Choose **Profiles → Read all slots** and then **Link GG snapshot** on the matching row. Check the source, slot and export time carefully. Only link a snapshot you know matches the stored configuration. The app can check whether the stored bytes change after linking, but cannot independently establish that the initial GG values were correct.
 
-Choose **Edit actuation** to use that snapshot. Any staged edits carry over, so review them before previewing. Select the same config via **Configs → Load Config** on the OLED. A linked preview and reapply each require a fresh double read of both stored images. A mismatch blocks the transfer. Recheck the board and export again if the configuration changed. The direct **Load snapshot** option skips the stored-image check.
+Choose **Edit actuation** to use that snapshot. Any staged edits carry over, so review them before previewing. Select the same config via **Configs → Load Config** on the OLED. A linked preview and reapply each require a fresh double read of both stored images. A mismatch blocks the transfer. Recheck the board and export again if the configuration changed. The direct **Load snapshot** option allows local comparison only.
 
 Version 2 exports include secondary thresholds. The editor accepts up to eight enabled entries and blocks a primary change that reaches or exceeds a secondary threshold. Version 1 files lack these fields. Only use them if you have verified that secondary actuation is disabled. Preview sends primary thresholds only.
 
 ## Temporary test
 
-Exit GG, Engine, Prism and other controllers. Open the linked slot as above or use **Actuation → Load snapshot** for a standalone file. Inspect the grey cached values and highlighted local edits. The keyboard's active configuration must still match the source. The build cannot detect a change made via the OLED. Do not switch profiles, disconnect USB or start another controller during a test.
+Exit GG, Engine, Prism and other controllers. Open a linked slot that is already using per-key mode. Inspect the grey cached values and highlighted local edits. The keyboard's active configuration must still match the source. The build cannot detect a change made via the OLED. Do not switch profiles, disconnect USB or start another controller during a test.
 
-**Temporary preview** opens a confirmation showing the complete intended map. Check the slot and values before accepting. Six regional entries are retained, and a change to the left Windows key is blocked because GG has exhibited inconsistent handling of that position. If All 62 includes a change to that key, select left Windows and clear its edit first.
+**Temporary preview** opens a confirmation showing the complete intended map. Check the slot and values before accepting. Firmware 4.16.8 skips Left Windows and selects per-key mode when applying the primary map. Left Windows remains visible and locked. All 61 editable Nordic keys exclude it. Six regional entries are retained. The app checks the source map against the stored per-key pairs excluding Left Windows. Global, unknown and mismatched slots cannot send previews. Confirm the current active keyboard mode and slot independently. Reapplying thresholds cannot restore a previous global mode or other unsaved changes.
 
 **Reapply GG snapshot** resends the original complete map after explicit confirmation. Do this before switching profiles or closing the app. It cannot prove the original live state. Exit does not send anything. If a transfer fails, verify the keyboard using its own controls and GG. Avoid persistent writes while troubleshooting.
 

@@ -51,7 +51,7 @@ A stale window has been seen even with a 20 ms pause. The [reader](profile-reads
 
 The full-size GG 126 configuration maps each displayed 0.1 mm step to a distinct pair. Inverse lookup requires both bytes. For example, 3.8, 3.9 and 4.0 mm all have high byte 217. Reject unknown pairs, even if GG labels them with its 1.8 mm fallback. The secondary disabled marker (255, 255) is not a primary value. The following three rows have additional observations on this board.
 
-The editor models 62 Nordic switch positions. GG's settings data includes 68 logical positions across layouts. A GG preview on this model used feature command 31 and a reported count of 71 entries, with usage, high and low values and three zero entries. This observation does not establish that the same fields can be copied into an onboard image.
+The editor displays 62 Nordic switch positions. Command 31 skips Left Windows and switches to per-key mode. GG's settings data includes 68 logical positions across layouts. A GG preview on this model used feature command 31 and a reported count of 71 entries, with usage, high and low values and three zero entries. This observation does not establish that the same fields can be copied into an onboard image.
 
 | Editor distance | High, decimal | Low, decimal | Evidence |
 |---|---:|---:|---|
@@ -109,9 +109,9 @@ Offsets below exclude USB framing. Evidence comes from repeated reads on one boa
 | 0946–098B and 098C–09D1 | Two candidate 70-byte spans with 68 interior positions each |
 | 0964 and 09AA | Position 30 in each span correlated with A. High/low changed from 50/46 to 64/59 and back during the official trial. |
 | 0980 and 09C6 | Position 58 correlated with Left GUI. Stored 63/58 persisted even when GG's effective value returned to 50/46. |
-| 09D3 | One byte changed from 01 to 00 during recovery. Possible mode field, unconfirmed. |
+| 09D3 | One byte changed from 01 to 00 during recovery. Zero selects global for a valid index. One selects per-key. Left GUI uses its stored pair even in global mode. |
 | 09D4 | Decimal values 8, 10 and 13 coincided with uniform 1.4, 1.8 and 2.4 mm maps when 09D3 was zero. Do not extrapolate. |
-| 310C–310F | Four changing bytes of unknown purpose |
+| 310C–310F | Little-endian settings CRC over 0000..310B. See the version-15 reader in src/profiles.rs. |
 | 3110–33FF | Trailing fill changed from 00 to FF during recovery |
 
 Across four independent copies after recovery, both families agreed in every slot. The recovered spare slot differed from the initial image by 150 bytes in family 02 and 1,325 in family 03. All GG configuration fields matched their original values. The effective Left GUI value changed without any change to the candidate array between the mismatched and recovered states. This is why the app does not infer a live baseline by reading those arrays or assuming the same order as command 31.
@@ -119,3 +119,9 @@ Across four independent copies after recovery, both families agreed in every slo
 ## Temporary motion test
 
 A wired 1038:1610 on firmware 4.16.8 accepted 40 direct lighting frames spaced approximately 50 ms apart at 22% software brightness, followed by the return-to-firmware report. All five stored profile fingerprints matched before and after the two-second session, with both images read twice per slot at each checkpoint. This tests transfer and release, without a visual match or a long-duration streaming guarantee. The optional physical_motion test requires competing controllers to be closed. The software renderer uses the same layer settings for preview and USB. Controller conflicts are checked at startup and periodically during streaming.
+
+## Read-only Hall transport on 4.16.8
+
+Send a 65-byte short report with ID zero, command D7 hex, bank 1 through 5, and zero remaining bytes. Windows-native hidapi returned a 64-byte body with 14 raw and 14 filtered little-endian 16-bit samples followed by eight zeros. Use the scan order in [profiles.rs](../src/profiles.rs). The last two physical positions have no logical key. A is bank 3, column 1 counting from zero. Its filtered sample starts at byte 30. The same scan index addresses the high and low arrays at offsets 0947 and 098D hex in version 15.
+
+The monitor requests one bank for one selected key with at least 50 ms between requests. Replies have no bank echo or sensor timestamp. Reject queued data, unexpected framing and timeouts. Close the handle on stop. Do not mix the sensor worker with lighting playback. The filtered signal is nonlinear and uncalibrated. A controlled test returned 900 valid samples while the owner pressed and released A. All five stored images subsequently matched their links and passed the settings CRC.

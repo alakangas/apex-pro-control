@@ -56,6 +56,7 @@ enum Action {
     Undo,
     Redo,
     Test,
+    Hall,
     Motion,
     Scenes(bool),
     Panel(usize),
@@ -65,6 +66,8 @@ enum Action {
     CancelBrowse,
     Seek,
     SlideStop,
+    Dynamics,
+    Style(u8, u8),
     Glow,
     Tracks,
     Adjust(u8, i32),
@@ -112,6 +115,7 @@ struct App {
     library: scene::Library,
     events: scene::Events,
     background: bool,
+    gauge: Option<hall::Gauge>,
     test_clock: Option<Instant>,
     since: [u64; 256],
     released: [u64; 256],
@@ -120,6 +124,7 @@ struct App {
     sliding: Option<bool>,
     glow: bool,
     tracks: bool,
+    dynamics: bool,
     group: usize,
     node: usize,
     motion: bool,
@@ -158,7 +163,7 @@ thread_local! {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
         gradient_stop:1,scenes:false,panel:0,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
-        test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tracks:false,group:0,node:0,motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tracks:false,dynamics:false,group:0,node:0,motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
@@ -274,6 +279,7 @@ impl Paint {
 }
 mod effects;
 mod gallery;
+mod hall;
 mod tracks;
 use effects::*;
 impl App {
@@ -427,7 +433,9 @@ impl App {
             )
         }
         p.label((815, 12, 175, 42), "2019    ·    Nordic ISO", 14, DIM, true);
-        self.button(p, (1002, 14, 42, 40), "Refresh", Action::Refresh, false);
+        if self.gauge.is_none() {
+            self.button(p, (1002, 14, 42, 40), "Refresh", Action::Refresh, false);
+        }
         if self.tab == 0 {
             self.button(
                 p,
@@ -456,7 +464,7 @@ impl App {
             "Onboard profiles",
         ][self.tab];
         p.label((36, 76, 250, 42), title, 24, INK, false);
-        if self.tab != 3 {
+        if self.tab != 3 && self.gauge.is_none() {
             if dirty {
                 p.label((282, 82, 160, 32), "Unsaved changes", 14, 0xe6bf88, false)
             }
@@ -494,7 +502,8 @@ impl App {
             Some(Action::Fill)=>Some("Previewing the fill. Click to keep it in this layer.".into()),
             Some(Action::Apply) if self.tab==0=>Some("Send the entire lighting design to the keyboard temporarily. Close GG and Prism first.".into()),
             Some(Action::Erase)=>Some("Reveal the layers underneath. For unlit keys, fill with black instead.".into()),
-            Some(Action::Test)=>Some("Highlight Windows key presses in this window. Physical travel is unavailable.".into()),
+            Some(Action::Hall)=>Some("Select one key. Keep it released for the first second. Esc stops sampling.".into()),
+            Some(Action::Test)=>Some("Show digital key events and hold times in this window.".into()),
             _=>None,
         };
         p.label(
@@ -1019,7 +1028,7 @@ impl App {
     fn profiles(&mut self, p: &Paint) {
         p.label(
             (36, 136, 1000, 36),
-            "Read-only   ·   Distances come from linked snapshots",
+            "Stored mode and global label    /    Purple distances come from linked snapshots",
             18,
             INK,
             false,
@@ -1110,28 +1119,39 @@ impl App {
         } else {
             format!("{n} keys")
         };
-        p.label(
-            (36, 131, 660, 38),
-            "Ctrl-click to select multiple switches",
-            18,
-            INK,
-            false,
-        );
-        self.button(
-            p,
-            (740, 132, 90, 35),
-            "All 62",
-            Action::SwitchGroup(false),
-            false,
-        );
-        self.button(
-            p,
-            (842, 132, 90, 35),
-            "WASD",
-            Action::SwitchGroup(true),
-            false,
-        );
-        self.button(p, (944, 132, 100, 35), "Undo", Action::KeyUndo, false);
+        if self.gauge.is_some() {
+            p.label((36, 131, 660, 38), "Live Hall monitor", 19, MINT, false);
+            p.label(
+                (727, 131, 308, 38),
+                "Esc to stop    /    Foreground only",
+                16,
+                DIM,
+                true,
+            );
+        } else {
+            p.label(
+                (36, 131, 660, 38),
+                "Ctrl-click to select multiple switches",
+                18,
+                INK,
+                false,
+            );
+            self.button(
+                p,
+                (740, 132, 90, 35),
+                "All 61",
+                Action::SwitchGroup(false),
+                false,
+            );
+            self.button(
+                p,
+                (842, 132, 90, 35),
+                "WASD",
+                Action::SwitchGroup(true),
+                false,
+            );
+            self.button(p, (944, 132, 100, 35), "Undo", Action::KeyUndo, false);
+        }
         p.fill((36, 179, 690, 337), PANEL, 18);
         for k in layout().into_iter().filter(|k| actuation::adjustable(k.id)) {
             let a = (
@@ -1141,7 +1161,10 @@ impl App {
                 k.height * 61 - 5,
             );
             let (x, y, w, h) = a;
-            let selected = self.keys.contains(k.id) && !self.testing;
+            let selected = self.gauge.as_ref().map_or_else(
+                || self.keys.contains(k.id) && !self.testing,
+                |g| g.id == k.id,
+            );
             let down = self.held[k.id];
             let value = self.keys.draft.tenths(k.id);
             let cached = self.base.as_ref().and_then(|(base, _)| base.value(k.id));
@@ -1183,10 +1206,14 @@ impl App {
                     3,
                 );
             }
-            let lower = value
-                .or(cached)
-                .map(|v| format!("{}.{}", v / 10, v % 10))
-                .unwrap_or_else(|| "–".into());
+            let lower = if k.id == 227 {
+                "Locked".to_string()
+            } else {
+                value
+                    .or(cached)
+                    .map(|v| format!("{}.{}", v / 10, v % 10))
+                    .unwrap_or_else(|| "–".into())
+            };
             p.label(
                 (x, y + h - 27, w, 23),
                 &lower,
@@ -1200,7 +1227,14 @@ impl App {
                 },
                 true,
             );
-            self.controls.push((a, Action::Switch(k.id)));
+            if k.id != 227 && self.gauge.is_none() {
+                self.controls.push((a, Action::Switch(k.id)));
+            }
+        }
+        if let Some(g) = &self.gauge {
+            g.render(p, self.held[g.id]);
+            self.button(p, (54, 603, 168, 45), "Stop monitor", Action::Test, true);
+            return;
         }
         p.fill((742, 179, 302, 337), PANEL, 18);
         p.label(
@@ -1254,8 +1288,21 @@ impl App {
             p.label((36,527,980,38),"Amber keys are down. Numbers are configured distances. Bars show hold time, not analog travel.",16,DIM,false);
             return;
         }
-        p.label((247, 590, 775, 34), "Live key test", 18, INK, false);
-        p.label((247,626,775,30),"Shows hold times from Windows input. The keyboard does not report verified analog travel here.",15,DIM,false);
+        p.label(
+            (247, 590, 570, 34),
+            "Digital timing or live Hall signal",
+            18,
+            INK,
+            false,
+        );
+        p.label(
+            (247, 626, 570, 30),
+            "Select one switch and release it before starting the monitor.",
+            15,
+            DIM,
+            false,
+        );
+        self.button(p, (828, 603, 198, 45), "Hall monitor", Action::Hall, true);
         self.button(
             p,
             (36, 527, 164, 37),
@@ -1271,22 +1318,32 @@ impl App {
                 DIM,
                 false,
             );
-            self.button(
-                p,
-                (608, 527, 209, 37),
-                "Reapply GG snapshot",
-                Action::Preview(true),
-                false,
-            );
-            self.button(
-                p,
-                (829, 527, 215, 37),
-                "Temporary preview",
-                Action::Preview(false),
-                true,
-            );
+            if can_preview(self, b) {
+                self.button(
+                    p,
+                    (608, 527, 209, 37),
+                    "Reapply GG snapshot",
+                    Action::Preview(true),
+                    false,
+                );
+                self.button(
+                    p,
+                    (829, 527, 215, 37),
+                    "Temporary preview",
+                    Action::Preview(false),
+                    true,
+                );
+            } else {
+                p.label(
+                    (608, 527, 430, 37),
+                    "Local only   /   Requires a matching per-key slot",
+                    15,
+                    DIM,
+                    true,
+                );
+            }
         } else {
-            p.label((214,527,826,37),&format!("{count} local edits   /   Open a linked slot in Profiles or load a GG snapshot for temporary preview."),16,DIM,false);
+            p.label((214,527,826,37),&format!("{count} local edits   /   Open a linked slot in Profiles or load a GG snapshot to compare values."),16,DIM,false);
         }
     }
     fn draw(&mut self, x: i32, y: i32, start: bool) {
@@ -1387,7 +1444,7 @@ impl App {
                 self.status = e
             }
             Err(mpsc::TryRecvError::Empty)
-                if self.stream.is_some() || t.elapsed().as_secs() < 24 =>
+                if self.stream.is_some() || self.gauge.is_some() || t.elapsed().as_secs() < 24 =>
             {
                 return;
             }
@@ -1410,6 +1467,9 @@ impl App {
             self.pause(h);
         }
         self.stopping = false;
+        if self.gauge.is_some() {
+            self.stop_test(h);
+        }
         self.sending_preview = false;
         self.job = None;
         unsafe {
@@ -1417,6 +1477,9 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
+        if self.gauge.is_some() && !matches!(a, Action::Test | Action::Tab(_)) {
+            return;
+        }
         if self.gallery.is_some()
             && !matches!(
                 a,
@@ -1577,6 +1640,7 @@ impl App {
                 }
                 self.group = 0;
                 self.node = 0;
+                self.dynamics = false;
                 self.panel = i;
                 self.focus = None;
             }
@@ -1688,6 +1752,7 @@ impl App {
                     return;
                 }
                 let (v, step, min, max) = match i {
+                    9 => (&mut a.width, 1, 1, 16),
                     8 => (&mut a.opacity, 5, 0, 100),
                     0 => (&mut a.speed, 25, 25, 250),
                     1 => (&mut a.scale, 25, 25, 250),
@@ -1719,6 +1784,23 @@ impl App {
                     self.input_mode(h);
                 }
             }
+            Action::Dynamics => {
+                self.dynamics = !self.dynamics;
+                self.focus = None;
+            }
+            Action::Style(field, value) => {
+                self.checkpoint();
+                let a = &mut self.studio.scene;
+                match field {
+                    0 => a.colour_mode = value,
+                    1 => a.direction = value,
+                    2 => a.blend = value,
+                    _ => return,
+                }
+                if a.kind != 0 {
+                    self.action(h, Action::TryHit);
+                }
+            }
             Action::React(i) => {
                 self.checkpoint();
                 self.studio.scene.kind = i;
@@ -1731,11 +1813,16 @@ impl App {
                 self.checkpoint();
                 if self.panel == 3 {
                     self.studio.scene.stops[self.gradient_stop] = c;
-                    self.studio.scene.base = 8;
+                    self.activate_gradient();
                     self.play(h);
                     return;
                 }
-                self.studio.scene.tint = c;
+                if self.dynamics && self.panel == 1 {
+                    self.studio.scene.end_tint = c;
+                    self.studio.scene.colour_mode = 1;
+                } else {
+                    self.studio.scene.tint = c;
+                }
                 self.action(h, Action::TryHit);
             }
             Action::TryHit => {
@@ -1840,6 +1927,28 @@ impl App {
                 }
 
                 self.selected = frame.map(|v| v == c);
+            }
+            Action::Hall => {
+                if self.job.is_some() || self.pending_preview || self.testing {
+                    self.status = "Finish the current operation before monitoring.".into();
+                    return;
+                }
+                if self.keys.count() != 1 {
+                    self.status = "Select one switch to monitor.".into();
+                    return;
+                }
+                let Some(id) = layout()
+                    .into_iter()
+                    .find(|k| self.keys.contains(k.id))
+                    .map(|k| k.id)
+                else {
+                    return;
+                };
+                let (tx, rx) = mpsc::sync_channel(3);
+                self.action(h, Action::Test);
+                self.gauge = Some(hall::Gauge::new(id, rx));
+                self.submit(h, Request::Hall { id, tx });
+                self.status="Live Hall signal   /   Esc stops   /   Ends after 60 seconds or when this window loses focus".into();
             }
             Action::Test => {
                 if self.testing {
@@ -2091,7 +2200,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             );
         }
         WM_ERASEBKGND => return 1,
-        WM_TIMER if wp == 4 || wp == 5 => (),
+        WM_TIMER if wp == 4 => APP.with_borrow_mut(|s| {
+            if let Some(g) = &mut s.gauge {
+                g.tick(s.held[g.id]);
+            }
+        }),
+        WM_TIMER if wp == 5 => (),
         WM_TIMER if wp == 3 => {
             if !APP.with_borrow(|s| s.stopping) {
                 KillTimer(h, 3);
@@ -2122,6 +2236,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         n if n == WM_APP + 5 => import_base(h, Some(wp)),
         n if n == WM_APP + 4 => confirm_preview(h, wp != 0),
         WM_DEVICECHANGE => APP.with_borrow_mut(|s| {
+            if s.gauge.is_some() {
+                s.stop_test(h);
+            }
             if s.stream.is_some() {
                 s.pause(h);
             }
@@ -2146,6 +2263,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     } else if s.scenes {
                         if s.panel == 3 {
                             s.studio.scene.stops[s.gradient_stop]
+                        } else if s.dynamics && s.panel == 1 {
+                            s.studio.scene.end_tint
                         } else {
                             s.studio.scene.tint
                         }
@@ -2360,7 +2479,11 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         .map(|(_, a)| *a)
                     {
                         Some(Action::SlideStop) => {
-                            s.select_stop(x);
+                            if s.tracks {
+                                s.select_stop(x);
+                            } else {
+                                s.pick_gradient(x);
+                            }
                             return;
                         }
                         Some(Action::Seek) => {
@@ -2385,7 +2508,11 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     }
                 }
                 if s.sliding.is_some() {
-                    s.slide_stop(x);
+                    if s.tracks {
+                        s.slide_stop(x);
+                    } else {
+                        s.move_gradient(x);
+                    }
                 } else if s.scrub {
                     s.elapsed = ((x - 244).clamp(0, 346) as u64 * 12000) / 346;
                     s.events.last = s.elapsed;
@@ -2454,6 +2581,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             return 0;
         }
         WM_CLOSE => {
+            APP.with_borrow_mut(|s| s.stop_test(h));
             let (preview, dirty) = APP.with_borrow(|s| {
                 (
                     s.pending_preview || s.sending_preview,
@@ -2867,6 +2995,11 @@ unsafe fn import_base(h: HWND, index: Option<usize>) {
     });
 }
 
+fn can_preview(s: &App, b: &preview::Snapshot) -> bool {
+    s.slots.iter().any(|slot| {
+        Some(slot.stored) == b.stored && b.prepare(None).is_ok_and(|map| slot.primary.matches(&map))
+    })
+}
 fn pending_preview(s: &mut App, reapply: bool) -> Option<(String, Vec<u8>, preview::Map)> {
     if s.job.is_some() {
         return None;
@@ -2908,12 +3041,14 @@ fn pending_preview(s: &mut App, reapply: bool) -> Option<(String, Vec<u8>, previ
         ));
     }
     msg.push_str(&format!("\n{}\n", b.secondary_note()));
-    let v = b.value(227)?;
-    msg.push_str(&format!("\nLeft Win (E3) uses the file value {}.{} mm. 31 and 87–8B are regional positions. E0–E7 are modifiers.\n\n",v/10,v%10));
+    msg.push_str("\nFirmware skips Left Win and selects per-key mode. Only proceed if the active configuration is already in per-key mode. Reapplying thresholds cannot restore global mode.\n\n");
     msg.push_str(if reapply{"Reapply this full GG snapshot? This cannot verify physical restoration."}else{"Send these temporary settings? Reapply the same snapshot before switching slots. No onboard save."});
     Some((msg, id.clone(), map))
 }
 unsafe fn confirm_preview(h: HWND, reapply: bool) {
+    if !APP.with_borrow(|s| s.base.as_ref().is_some_and(|(b, _)| can_preview(s, b))) {
+        return;
+    }
     let action = APP.with_borrow_mut(|s| pending_preview(s, reapply));
     let Some((msg, id, map)) = action else { return };
     if MessageBoxW(
@@ -2927,9 +3062,13 @@ unsafe fn confirm_preview(h: HWND, reapply: bool) {
     }
     APP.with_borrow_mut(|s| {
         if s.base.as_ref().is_some_and(|(_, path)| *path == id) {
+            let Some(baseline) = s.base.as_ref().and_then(|(b, _)| b.prepare(None).ok()) else {
+                return;
+            };
             s.submit(
                 h,
                 Request::Preview {
+                    baseline: Box::new(baseline),
                     reapply,
                     expected_path: id,
                     stored: s.base.as_ref().and_then(|(base, _)| base.stored),
@@ -2962,7 +3101,28 @@ mod tests {
             assert_eq!(&original.frame()[4..6], &[50, 46]);
             s.keys.select(227, false);
             s.keys.assign(22);
-            assert!(pending_preview(s, false).is_none());
+            assert!(!s.keys.contains(227));
+            assert!(!can_preview(s, &s.base.as_ref().unwrap().0));
+            let stored = profiles::StoredSlot {
+                number: 1,
+                digest: [42; 32],
+            };
+            s.base.as_mut().unwrap().0.stored = Some(stored);
+            s.slots.push(profiles::Summary {
+                primary: profiles::Primary {
+                    selector: 0,
+                    index: 10,
+                    values: [(50, 46); 68],
+                },
+                stored,
+                title: String::new(),
+                detail: String::new(),
+            });
+            assert!(!can_preview(s, &s.base.as_ref().unwrap().0));
+            s.slots[0].primary.selector = 1;
+            assert!(can_preview(s, &s.base.as_ref().unwrap().0));
+            s.slots[0].primary.values[29] = (82, 76);
+            assert!(!can_preview(s, &s.base.as_ref().unwrap().0));
         });
     }
     #[test]
@@ -3062,6 +3222,12 @@ mod tests {
                 assert!(APP.with_borrow(|s| !s.held[4] && s.held[26]));
                 SendMessageW(h, WM_KILLFOCUS, 0, 0);
                 assert!(APP.with_borrow(|s| !s.testing && !s.held.iter().any(|v| *v)));
+                APP.with_borrow_mut(|s| {
+                    s.testing = true;
+                    s.gauge = Some(hall::Gauge::example());
+                });
+                SendMessageW(h, WM_KILLFOCUS, 0, 0);
+                assert!(APP.with_borrow(|s| !s.testing && s.gauge.is_none()));
                 click(300, 38);
                 assert_eq!(APP.with_borrow(|s| s.tab), 0);
                 click(688, 95);
@@ -3169,6 +3335,13 @@ fn preview_and_edit_are_local() {
         assert_ne!(s.audition(2, false, 0), s.audition(2, false, 1000));
         assert_eq!(before, s.studio);
         sample_track(s);
+        s.pick_gradient(391);
+        s.move_gradient(466);
+        s.move_gradient(700);
+        assert_eq!(s.studio.scene.points[1], 49);
+        s.sliding = None;
+        s.undo();
+        assert_eq!(s.studio.scene.points[1], 25);
         s.select_stop(440);
         s.slide_stop(505);
         s.slide_stop(535);
@@ -3222,9 +3395,9 @@ fn render_review() {
             let previous = SelectObject(big, large);
             s.status = "Offline design   ·   Example layout".into();
             let frames = if std::env::var_os("APEX_ANIMATION").is_some() {
-                75
+                77
             } else {
-                15
+                17
             };
             for i in 0..frames {
                 s.tab = i % 4;
@@ -3251,16 +3424,38 @@ fn render_review() {
                     s.tracks = true;
                     s.node = 1;
                 }
-                if i >= 15 {
+                if i == 15 {
+                    s.tracks = false;
+                    s.panel = 1;
+                    s.dynamics = true;
+                    s.studio.scene.base = 2;
+                    s.studio.scene.kind = 2;
+                    s.studio.scene.colour_mode = 1;
+                    s.glow = true;
+                }
+                if i == 16 {
+                    s.tab = 2;
+                    s.testing = true;
+                    s.gauge = Some(hall::Gauge::example());
+                    s.held.fill(false);
+                    s.status = "Simulated Hall signal   /   Example only".into();
+                }
+                if i >= 17 {
+                    s.gauge = None;
+                    s.dynamics = false;
                     s.tracks = false;
                     s.glow = true;
                     s.panel = 1;
+                    s.dynamics = true;
                     s.studio = studio::INITIAL;
                     s.studio.scene.base = 2;
                     s.studio.scene.kind = 3;
+                    s.studio.scene.colour_mode = 1;
+                    s.studio.scene.end_tint = 0xff5796;
+                    s.studio.scene.blend = 2;
                     s.studio.scene.duration = 10;
                     s.studio.scene.radius = 16;
-                    s.elapsed = (i - 15) as u64 * 100;
+                    s.elapsed = (i - 17) as u64 * 100;
                     s.events = scene::Events::default();
                     for (at, id) in [(500, 10), (2500, 26), (4500, 15)] {
                         if at <= s.elapsed {
@@ -3273,8 +3468,13 @@ fn render_review() {
                     s.status = "Example profiles".into();
                     for n in 1..=5 {
                         s.slots.push(profiles::Summary {
+                            primary: profiles::Primary {
+                                selector: 1,
+                                index: 10,
+                                values: [(50, 46); 68],
+                            },
                             title: format!("Config {n}"),
-                            detail: "Settings 15   /   Secondary 3".into(),
+                            detail: "Per-key".into(),
                             stored: profiles::StoredSlot {
                                 number: n,
                                 digest: [0; 32],

@@ -4,10 +4,15 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
 pub enum Request {
     Detect,
+    Hall {
+        id: usize,
+        tx: std::sync::mpsc::SyncSender<u16>,
+    },
     Playback(std::sync::mpsc::Receiver<Colors>),
     Preview {
         reapply: bool,
         map: Box<preview::Map>,
+        baseline: Box<preview::Map>,
         expected_path: Vec<u8>,
         stored: Option<profiles::StoredSlot>,
     },
@@ -118,7 +123,7 @@ pub fn run(action: Request) -> Result<Reply, String> {
         .map_err(|_| "Cannot open the keyboard. Close other controllers and refresh.")?;
     match action {
         Request::Detect => unreachable!(),
-        Request::Firmware | Request::Slots | Request::Preview { .. } => {
+        Request::Firmware | Request::Slots | Request::Hall { .. } | Request::Preview { .. } => {
             let read = |led| -> Result<String, String> {
                 if device
                     .write(&firmware_query(led))
@@ -137,8 +142,15 @@ pub fn run(action: Request) -> Result<Reply, String> {
             };
             let kbd = read(false)?;
             let leds = read(true)?;
+            if let Request::Hall { id, tx } = action {
+                if kbd != "4.16.8" || leds != "4.16.8" {
+                    return Err("Hall monitor requires firmware 4.16.8.".into());
+                }
+                return monitor(&device, id, tx);
+            }
             if let Request::Preview {
                 map,
+                baseline,
                 expected_path,
                 stored,
                 reapply,
@@ -147,9 +159,10 @@ pub fn run(action: Request) -> Result<Reply, String> {
                 if kbd != "4.16.8" || leds != "4.16.8" || expected_path != info.path().to_bytes() {
                     return Err("Keyboard or firmware changed. Reload the GG snapshot.".into());
                 }
-                if let Some(slot) = stored {
+                {
+                    let slot = stored.ok_or("Read and link the per-key slot first.")?;
                     let verified = profiles::inspect(&mut SlotReader(&device), slot.number)?;
-                    if verified.stored != slot {
+                    if verified.stored != slot || !verified.primary.matches(&baseline) {
                         return Err(
                             "Stored profile changed. No preview sent. Read slots again.".into()
                         );
@@ -318,40 +331,6 @@ fn physical_slot_reads() {
         _ => panic!("Missing slots"),
     }
 }
-/// Manual test only. Use a confirmed, fresh snapshot while GG is closed.
-/// The test explicitly reapplies the same source, including hidden positions.
-#[test]
-#[ignore = "Changes A temporarily. Requires a confirmed OLED slot and private snapshot"]
-fn physical_primary_preview() {
-    let file = std::env::var_os("APEX_CONFIRMED_SNAPSHOT").expect("Missing confirmed file");
-    let snapshot = preview::Snapshot::parse(&std::fs::read(file).unwrap()).unwrap();
-    let slot = std::env::var("APEX_CONFIRMED_SLOT").expect("Check the OLED first");
-    assert_eq!(slot, snapshot.slot.to_string());
-    let mut editor = actuation::Editor::new();
-    editor.select(4, false);
-    let original = snapshot.value(4).unwrap();
-    let new = if original > 1 { original - 1 } else { 2 };
-    editor.assign(new);
-    let map = snapshot.prepare(Some(&editor.draft)).unwrap();
-    let baseline = snapshot.prepare(None).unwrap();
-    assert_eq!(map.frame()[6..], baseline.frame()[6..]);
-    let path = identity().unwrap();
-    let send = |data, reapply| {
-        run(Request::Preview {
-            expected_path: path.clone(),
-            stored: snapshot.stored,
-            reapply,
-            map: Box::new(data),
-        })
-    };
-    let result = send(map, false);
-    if result.is_ok() {
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        send(baseline, true).expect("Reapply failed. Check the original profile in GG.");
-    }
-    result.expect("Temporary transfer failed. Check original profile in GG.");
-}
-
 #[test]
 #[ignore = "requires five private links and exclusive access to a physical Apex Pro"]
 fn physical_link_reads() {
@@ -366,6 +345,11 @@ fn physical_link_reads() {
         let base = preview::Snapshot::paired(&bytes, slot.stored)
             .expect("Stored profile differs from link");
         assert_eq!(base.slot, n);
+        println!(
+            "Slot {n}: {} / preview eligible {}",
+            slot.detail,
+            slot.primary.matches(&base.prepare(None).unwrap())
+        );
     }
 }
 
@@ -433,4 +417,109 @@ fn physical_nordic_coral() {
     let frame = rgb(&[0xff646e; 256]);
     assert_eq!(frame[2], 105);
     run(Request::Feature(Box::new(frame))).unwrap();
+}
+
+fn sensor_request(id: usize) -> Option<([u8; 65], usize)> {
+    let index = profiles::SCAN_ORDER
+        .iter()
+        .position(|v| *v as usize == id)?;
+    let mut req = [0; 65];
+    req[1] = 0xd7;
+    req[2] = 1 + (index / 14) as u8;
+    Some((req, index % 14))
+}
+fn filtered(body: &[u8], column: usize) -> Option<u16> {
+    if column >= 14
+        || body.len() != 64
+        || body[56..] != [0; 8]
+        || body[..56].iter().all(|v| *v == 0)
+    {
+        return None;
+    }
+    let offset = 28 + column * 2;
+    Some(u16::from_le_bytes([body[offset], body[offset + 1]]))
+}
+fn monitor(
+    device: &hidapi::HidDevice,
+    id: usize,
+    tx: std::sync::mpsc::SyncSender<u16>,
+) -> Result<Reply, String> {
+    use std::time::{Duration, Instant};
+    let (req, col) = sensor_request(id).ok_or("Select a Hall switch.")?;
+    let start = Instant::now();
+    let mut body = [0; 65];
+    // Reports have no bank echo. Keep one bank for the session, fail on
+    // pending data, malformed input or timeouts. Never resync by guessing.
+    for i in 0..1200 {
+        if start.elapsed() >= Duration::from_secs(60) {
+            break;
+        }
+        let tick = Instant::now();
+        if i % 10 == 0 {
+            conflicts()?;
+        }
+        if device.read_timeout(&mut body, 2).ok() != Some(0) {
+            return Err("Unexpected pending input. Restart the monitor.".into());
+        }
+        if device.write(&req).ok() != Some(65) {
+            return Err("Sensor request failed.".into());
+        }
+        let n = device
+            .read_timeout(&mut body, 650)
+            .map_err(|_| "Sensor read failed.")?;
+        let v = filtered(&body[..n], col)
+            .ok_or("Missing or unexpected Hall response. Monitor stopped.")?;
+        match tx.try_send(v) {
+            Ok(()) => (),
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                return Err("Display stalled. Monitor stopped.".into());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50).saturating_sub(tick.elapsed()));
+    }
+    Ok(Reply::Message(
+        "Hall monitoring ended. No sensor data saved.".into(),
+    ))
+}
+#[test]
+fn sensor_frames() {
+    let (req, i) = sensor_request(4).unwrap();
+    assert_eq!(&req[..3], &[0, 0xd7, 3]);
+    assert_eq!(i, 1);
+    assert!(req[3..].iter().all(|x| *x == 0));
+    assert!(sensor_request(0).is_none());
+    let mut b = [0; 64];
+    assert!(filtered(&b, i).is_none());
+    b[30] = 42;
+    b[31] = 1;
+    assert_eq!(filtered(&b, i), Some(298));
+    assert!(filtered(&b[..63], i).is_none());
+    b[63] = 1;
+    assert!(filtered(&b, i).is_none());
+}
+#[test]
+#[ignore = "One bounded A-key sensor check. Keep A released during the first second."]
+fn physical_hall_a() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(3);
+    let worker = std::thread::spawn(move || run(Request::Hall { id: 4, tx }));
+    let mut baseline = Vec::new();
+    let (mut low, mut high, mut end, mut count) = (u16::MAX, 0, 0, 0);
+    for v in rx.iter().take(900) {
+        if count < 12 {
+            baseline.push(v);
+        }
+        count += 1;
+        low = low.min(v);
+        high = high.max(v);
+        end = v;
+    }
+    drop(rx);
+    worker.join().unwrap().unwrap();
+    baseline.sort();
+    assert_eq!(count, 900);
+    println!(
+        "A only: count={count} rest={} minimum={low} maximum={high} end={end}",
+        baseline[6]
+    );
 }

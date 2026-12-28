@@ -204,7 +204,7 @@ impl Editor {
         self.selected.iter().filter(|v| **v).count()
     }
     pub fn select(&mut self, id: usize, add: bool) {
-        if !adjustable(id) {
+        if id == 227 || !adjustable(id) {
             return;
         }
         if add {
@@ -224,7 +224,7 @@ impl Editor {
             if wasd {
                 matches!(id, 4 | 7 | 22 | 26)
             } else {
-                adjustable(id)
+                id != 227 && adjustable(id)
             }
         });
     }
@@ -334,14 +334,14 @@ mod tests {
     fn iso_keys() {
         let mut e = Editor::new();
         e.group(false);
-        assert_eq!(e.count(), 62);
+        assert_eq!(e.count(), 61);
         assert!(e.contains(100) && e.contains(50) && !e.contains(49));
         assert_eq!(
             crate::layout().iter().filter(|k| e.contains(k.id)).count(),
-            62
+            61
         );
         e.assign(40);
-        assert_eq!(e.draft.edits().count(), 62);
+        assert_eq!(e.draft.edits().count(), 61);
         assert_eq!(Draft::decode(&e.draft.encode()), Some(e.draft));
     }
     #[test]
@@ -352,13 +352,13 @@ mod tests {
         let original = e.draft.clone();
         e.select(4, false);
         e.assign(21);
-        assert_eq!(e.draft.tenths(227), Some(18));
+        assert_eq!(e.draft.tenths(227), None);
         assert_eq!(e.draft.tenths(4), Some(21));
         e.undo();
         assert_eq!(e.draft, original);
         e.group(true);
         e.assign(0);
-        assert_eq!(e.draft.edits().count(), 58);
+        assert_eq!(e.draft.edits().count(), 57);
     }
     #[test]
     fn invalid_files() {

@@ -94,8 +94,70 @@ impl StoredSlot {
         Self { number, digest }
     }
 }
+pub const SCAN_ORDER: [u8; 68] = [
+    0x35, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2d, 0x2e, 0x89, 0x2b, 0x14,
+    0x1a, 0x08, 0x15, 0x17, 0x1c, 0x18, 0x0c, 0x12, 0x13, 0x2f, 0x30, 0x31, 0x39, 4, 0x16, 7, 9,
+    10, 11, 13, 14, 15, 0x33, 0x34, 0x32, 0x28, 0xe1, 0x64, 0x1d, 0x1b, 6, 0x19, 5, 0x11, 0x10,
+    0x36, 0x37, 0x38, 0x87, 0xe5, 0xe0, 0xe3, 0xe2, 0x8b, 0x2c, 0x8a, 0x88, 0xe6, 0xe7, 0xf0, 0xe4,
+    0x2a,
+];
+const GLOBAL: [u8; 20] = [
+    1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 37, 40,
+];
+fn checksum(data: &[u8]) -> u32 {
+    let mut crc = u32::MAX;
+    for word in data.as_chunks::<4>().0 {
+        crc ^= u32::from_le_bytes(*word);
+        for _ in 0..32 {
+            crc = (crc << 1) ^ if crc >> 31 == 1 { 0x04c11db7 } else { 0 };
+        }
+    }
+    crc
+}
+#[derive(Debug)]
+pub struct Primary {
+    pub selector: u8,
+    pub index: u8,
+    pub values: [(u8, u8); 68],
+}
+impl Primary {
+    fn read(b: &[u8]) -> Result<Self, String> {
+        if b.len() < 0x3110
+            || b[..2] != [15, 0]
+            || checksum(&b[..0x310c]).to_le_bytes() != b[0x310c..0x3110]
+        {
+            return Err("Settings checksum mismatch. Keep GG closed and retry.".into());
+        }
+        Ok(Self {
+            selector: b[0x9d3],
+            index: b[0x9d4],
+            values: std::array::from_fn(|i| (b[0x947 + i], b[0x98d + i])),
+        })
+    }
+    pub fn matches(&self, map: &crate::preview::Map) -> bool {
+        self.selector == 1
+            && map.records().all(|(id, t)| {
+                id == 227
+                    || SCAN_ORDER
+                        .iter()
+                        .position(|v| *v == id)
+                        .is_some_and(|i| self.values[i] == (t.high, t.low))
+            })
+    }
+    fn label(&self) -> String {
+        match (self.selector, self.index) {
+            (0, 1..=20) => format!(
+                "Global    {:.1} mm",
+                GLOBAL[self.index as usize - 1] as f32 / 10.
+            ),
+            (1, _) => "Per-key".into(),
+            _ => format!("Mode {} / index {}", self.selector, self.index),
+        }
+    }
+}
 #[derive(Debug)]
 pub struct Summary {
+    pub primary: Primary,
     pub stored: StoredSlot,
     pub title: String,
     pub detail: String,
@@ -126,10 +188,12 @@ pub fn inspect(reader: &mut impl Reader, slot: u8) -> Result<Summary, String> {
             "Slot {slot} reads disagree. Results discarded. Keep GG closed and try again."
         ));
     }
+    let primary = Primary::read(&images.0)?;
     Ok(Summary {
         stored: StoredSlot::new(slot, &images.0, &images.1),
         title: name(&images.0).unwrap_or_else(|| "Name unavailable".into()),
-        detail: format!("Verified twice    /    Formats 15 + {}", images.1[0]),
+        detail: primary.label(),
+        primary,
     })
 }
 #[test]
@@ -244,6 +308,12 @@ mod stability {
                     out[2..6].copy_from_slice(b"Test");
                 }
             }
+            if self.family == 2 && self.index == 0x3000 && select[4] == 0 {
+                let mut image = vec![0; 0x310c];
+                image[0] = 15;
+                image[2..6].copy_from_slice(b"Test");
+                out[0x10c..0x110].copy_from_slice(&checksum(&image).to_le_bytes());
+            }
             if self.stale
                 && self.family == 3
                 && self.reads == 2
@@ -276,4 +346,25 @@ mod stability {
             .is_err()
         );
     }
+}
+
+#[test]
+fn stored_primary_integrity() {
+    let mut b = vec![0; 0x3400];
+    b[0] = 15;
+    b[0x9d4] = 13;
+    b[0x964] = 82;
+    b[0x9aa] = 76;
+    let crc = checksum(&b[..0x310c]);
+    b[0x310c..0x3110].copy_from_slice(&crc.to_le_bytes());
+    let a = Primary::read(&b).unwrap();
+    assert_eq!(a.label(), "Global    2.4 mm");
+    assert_eq!(SCAN_ORDER[29], 4);
+    assert_eq!(SCAN_ORDER[57], 227);
+    assert_eq!(a.values[29], (82, 76));
+    let mut ids = SCAN_ORDER;
+    ids.sort();
+    assert!(ids.into_iter().eq(crate::preview::usages()));
+    b[0x964] ^= 1;
+    assert!(Primary::read(&b).is_err());
 }

@@ -261,6 +261,11 @@ pub struct Scene {
     pub reverse: bool,
     pub kind: u8,
     pub tint: u32,
+    pub end_tint: u32,
+    pub colour_mode: u8,
+    pub direction: u8,
+    pub width: u8,
+    pub blend: u8,
     pub duration: u8,
     pub repeat: u8,
     pub strength: u8,
@@ -283,6 +288,11 @@ pub const DEFAULT: Scene = Scene {
     reverse: false,
     kind: 0,
     tint: 0xffffff,
+    end_tint: 0x8562ff,
+    colour_mode: 0,
+    direction: 0,
+    width: 4,
+    blend: 0,
     duration: 8,
     repeat: 1,
     strength: 100,
@@ -465,7 +475,7 @@ impl Scene {
         if points[0] != 0
             || points[4] != 100
             || points.windows(2).any(|p| p[0] >= p[1])
-            || shape > 2
+            || shape > 5
             || opacity > 100
             || !layout().iter().any(|k| k.id == origin as usize)
         {
@@ -497,6 +507,7 @@ impl Scene {
             shape,
             origin,
             opacity,
+            ..DEFAULT
         })
     }
     pub fn sample(&self, p: f32) -> u32 {
@@ -546,7 +557,10 @@ impl Scene {
                     let d = match self.shape {
                         0 => x / 22.,
                         1 => y / 6.,
-                        _ => x.hypot(y) / 12.,
+                        2 => x.hypot(y) / 12.,
+                        3 => (x / 22. + y / 6.) * 0.5,
+                        4 => y.atan2(x) / std::f32::consts::TAU,
+                        _ => x.abs() / 11.,
                     };
                     let phase = (time % 6000) as f32 / 6000.;
                     let p = (d * 100. / self.scale.max(1) as f32
@@ -589,6 +603,12 @@ impl Scene {
                 continue;
             };
             let t = (age % duration) as f32 / duration as f32;
+            let tint = match self.colour_mode {
+                1 => mix(self.tint, self.end_tint, t),
+                2 => self.sample(t * 100.),
+                _ => self.tint,
+            };
+            let width = self.width.max(1) as f32 * 0.5;
             for k in &keys {
                 if !self.mask[1][k.id] {
                     continue;
@@ -597,18 +617,37 @@ impl Scene {
                 let y = ((k.y - origin.y) * 2 + k.height - origin.height) as f32 / 2.;
                 let power = match self.kind {
                     1 if k.id == e.id => 1. - t,
-                    2 if k.y == origin.y => {
-                        (1. - (x.abs() - t * self.radius as f32).abs() / 2.).max(0.) * (1. - t * t)
-                    }
-                    3 => {
-                        (1. - (x.hypot(y) - t * self.radius as f32).abs() / 2.).max(0.)
+                    2 | 3 => {
+                        let distance = match (self.kind, self.direction) {
+                            (3, _) => x.hypot(y),
+                            (_, 0) if k.y == origin.y => x.abs(),
+                            (_, 1) if x.abs() < 0.6 => y.abs(),
+                            (_, 2) => x.abs(),
+                            (_, 3) => y.abs(),
+                            _ => continue,
+                        };
+                        (1. - (distance - t * self.radius as f32).abs() / width).max(0.)
                             * (1. - t * t)
                     }
                     4 => 1. - t,
                     _ => 0.,
                 };
                 if power > 0. {
-                    frame[k.id] = mix(frame[k.id], self.tint, power * self.strength as f32 / 100.)
+                    let base = frame[k.id];
+                    let colour = match self.blend {
+                        1 | 2 => [0, 8, 16].into_iter().fold(0, |out, shift: u32| {
+                            let a = (base >> shift) & 255;
+                            let b = (tint >> shift) & 255;
+                            let c = if self.blend == 1 {
+                                (a + b).min(255)
+                            } else {
+                                255 - (255 - a) * (255 - b) / 255
+                            };
+                            out | (c << shift)
+                        }),
+                        _ => tint,
+                    };
+                    frame[k.id] = mix(base, colour, power * self.strength as f32 / 100.)
                 }
             }
         }
@@ -617,6 +656,38 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn line_direction_blend_and_colour_progression() {
+        let mut a = Scene {
+            kind: 2,
+            radius: 2,
+            width: 4,
+            colour_mode: 1,
+            tint: 0xff0000,
+            end_tint: 0x0000ff,
+            ..DEFAULT
+        };
+        let mut events = Events::default();
+        events.hit(0, 4);
+        let draw = |a: Scene| {
+            let mut f = [0x002000; 256];
+            a.render(&Library::default(), &events, 400, &mut f);
+            f
+        };
+        let row = draw(a);
+        assert_ne!(row[22], 0x002000);
+        assert_eq!(row[20], 0x002000);
+        a.direction = 1;
+        a.blend = 1;
+        let column = draw(a);
+        assert_eq!(column[22], 0x002000);
+        assert_ne!(column[20], 0x002000);
+        assert_eq!(column[20] & 0xff00, 0x2000);
+        assert!((column[20] & 255) > 0 && column[20] >> 16 > 0);
+        a.colour_mode = 2;
+        a.blend = 2;
+        assert_ne!(draw(a), column);
+    }
     #[test]
     fn independent_masks_and_idle() {
         let mut s = Scene {

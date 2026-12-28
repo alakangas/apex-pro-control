@@ -65,6 +65,7 @@ impl App {
                 KillTimer(h, 4);
             }
         }
+        self.gauge = None;
         self.testing = false;
         self.test_clock = None;
         self.held.fill(false);
@@ -172,6 +173,7 @@ impl App {
             4 => ("Range", format!("{} keys", a.radius)),
             5 => ("Strength", format!("{}%", a.strength)),
             7 => ("Position", format!("{}%", a.points[self.gradient_stop])),
+            9 => ("Width", format!("{:.1} keys", a.width as f32 * 0.5)),
             8 => ("Opacity", format!("{}%", a.opacity)),
             _ => ("Wait", format!("{} s", a.timeout)),
         };
@@ -215,22 +217,19 @@ impl App {
             true,
         );
         if self.panel == 3 {
-            for (i, name) in ["Across", "Down", "Radial"].iter().enumerate() {
+            for (i, name) in ["Across", "Down", "Radial", "Slant", "Spin", "Mirror"]
+                .iter()
+                .enumerate()
+            {
                 self.button(
                     p,
-                    (264 + i as i32 * 101, 441, 95, 31),
+                    (263 + i as i32 * 85, 441, 80, 32),
                     name,
                     Action::Shape(i as u8),
                     a.shape == i as u8,
                 );
             }
-            self.button(
-                p,
-                (574, 441, 194, 31),
-                "Origin from selection",
-                Action::SetOrigin,
-                false,
-            );
+            self.controls.push(((259, 477, 514, 36), Action::SlideStop));
             for i in 0..250 {
                 p.fill(
                     (266 + i * 2, 487, 2, 16),
@@ -240,7 +239,12 @@ impl App {
             }
             for i in 0..5 {
                 let x = 266 + a.points[i] as i32 * 5;
-                p.fill((x - 2, 482, 4, 26), INK, 3);
+                p.fill((x - 6, 481, 12, 28), BG, 7);
+                p.fill(
+                    (x - 4, 483, 8, 24),
+                    if i == self.gradient_stop { INK } else { DIM },
+                    6,
+                );
                 let x = 265 + i as i32 * 80;
                 let b = (x, 519, 72, 33);
                 if self.gradient_stop == i {
@@ -252,6 +256,8 @@ impl App {
             self.button(p, (670, 519, 96, 33), "Colour", Action::Custom, false);
             self.knob(p, 265, 569, 7);
             self.knob(p, 527, 569, 8);
+        } else if self.panel == 1 && self.dynamics {
+            self.reaction_options(p);
         } else if self.panel == 1 {
             for (i, name) in ["Off", "Fade", "Line", "Ripple", "Flash"]
                 .iter()
@@ -349,24 +355,139 @@ impl App {
             Action::Scope(true),
             false,
         );
-        self.button(
-            p,
-            (810, 533, 220, 36),
-            if self.background {
-                "Apex in background"
-            } else {
-                "Focused window only"
-            },
-            Action::Background,
-            self.background,
-        );
-        self.button(
-            p,
-            (810, 577, 220, 35),
-            "Trigger test press",
-            Action::TryHit,
-            false,
-        );
+        if self.panel == 1 {
+            self.button(
+                p,
+                (810, 533, 220, 36),
+                if self.dynamics {
+                    "Back to reaction"
+                } else {
+                    "Colour & motion"
+                },
+                Action::Dynamics,
+                self.dynamics,
+            );
+        } else if self.panel == 3 {
+            self.button(
+                p,
+                (810, 533, 220, 36),
+                "Origin from selection",
+                Action::SetOrigin,
+                false,
+            );
+        } else {
+            self.button(
+                p,
+                (810, 533, 220, 36),
+                if self.background {
+                    "Apex in background"
+                } else {
+                    "Focused window only"
+                },
+                Action::Background,
+                self.background,
+            );
+        }
+        if self.panel == 3 {
+            self.button(p, (810, 577, 220, 35), "Reverse", Action::Flip, a.reverse);
+        } else {
+            self.button(
+                p,
+                (810, 577, 220, 35),
+                "Trigger test press",
+                Action::TryHit,
+                false,
+            );
+        }
         self.transport(p);
+    }
+}
+
+impl App {
+    pub(super) fn activate_gradient(&mut self) {
+        if self.studio.scene.colour_mode != 2 || self.studio.scene.kind == 0 {
+            self.studio.scene.base = 8;
+        }
+    }
+    pub(super) fn pick_gradient(&mut self, x: i32) {
+        self.gradient_stop = (0..5)
+            .min_by_key(|&j| (266 + self.studio.scene.points[j] as i32 * 5 - x).abs())
+            .unwrap_or(0);
+        self.sliding = Some(false);
+    }
+    pub(super) fn move_gradient(&mut self, x: i32) {
+        let j = self.gradient_stop;
+        if !(1..4).contains(&j) {
+            return;
+        }
+        let pts = self.studio.scene.points;
+        let v = (((x - 264).clamp(0, 500) / 5) as u8).clamp(pts[j - 1] + 1, pts[j + 1] - 1);
+        if v == pts[j] {
+            return;
+        }
+        if self.sliding != Some(true) {
+            self.checkpoint();
+            self.sliding = Some(true);
+        }
+        self.studio.scene.points[j] = v;
+        self.activate_gradient();
+    }
+    fn reaction_options(&mut self, p: &Paint) {
+        let a = self.studio.scene;
+        let modes = ["Solid", "Two colours", "Gradient"];
+        let directions = ["Row", "Column", "Across", "Down"];
+        let blends = ["Normal", "Add", "Screen"];
+        for (field, title, y, labels, current) in [
+            (0, "Colour", 441, &modes[..], a.colour_mode),
+            (2, "Blend", 485, &blends[..], a.blend),
+            (1, "Line", 529, &directions[..], a.direction),
+        ] {
+            p.label((265, y, 90, 32), title, 15, DIM, false);
+            if field == 1 && a.kind != 2 {
+                p.label(
+                    (360, y, 400, 32),
+                    "Select Line to change its direction.",
+                    15,
+                    DIM,
+                    false,
+                );
+                continue;
+            }
+            let w = 410 / labels.len() as i32;
+            for (i, label) in labels.iter().enumerate() {
+                self.button(
+                    p,
+                    (359 + i as i32 * w, y, w - 5, 32),
+                    label,
+                    Action::Style(field, i as u8),
+                    current == i as u8,
+                );
+            }
+        }
+        if a.colour_mode == 1 {
+            self.button(
+                p,
+                (265, 574, 237, 34),
+                &format!("       End colour   #{:06X}", a.end_tint),
+                Action::Custom,
+                false,
+            );
+            p.fill((280, 580, 22, 22), a.end_tint, 22);
+        } else if a.colour_mode == 2 {
+            for i in 0..235 {
+                p.fill((265 + i, 583, 1, 16), a.sample(i as f32 * 100. / 234.), 0);
+            }
+        } else {
+            p.label(
+                (265, 574, 235, 34),
+                "Uses the reaction swatch",
+                15,
+                DIM,
+                false,
+            );
+        }
+        if matches!(a.kind, 2 | 3) {
+            self.knob(p, 528, 574, 9);
+        }
     }
 }
