@@ -249,6 +249,34 @@ impl Recipe {
     }
 }
 
+pub const MODES: [&str; 7] = [
+    "Normal",
+    "Add",
+    "Screen",
+    "Multiply",
+    "Lighten",
+    "Darken",
+    "Difference",
+];
+fn composite(base: u32, colour: u32, mode: u8) -> u32 {
+    if mode == 0 {
+        return colour;
+    }
+    [0, 8, 16].into_iter().fold(0, |out, shift: u32| {
+        let a = (base >> shift) & 255;
+        let b = (colour >> shift) & 255;
+        let c = match mode {
+            1 => (a + b).min(255),
+            2 => 255 - (255 - a) * (255 - b) / 255,
+            3 => a * b / 255,
+            4 => a.max(b),
+            5 => a.min(b),
+            6 => a.abs_diff(b),
+            _ => b,
+        };
+        out | (c << shift)
+    })
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scene {
     pub edits: Edits,
@@ -268,6 +296,7 @@ pub struct Scene {
     pub direction: u8,
     pub width: u8,
     pub blend: u8,
+    pub composite: u8,
     pub duration: u8,
     pub repeat: u8,
     pub strength: u8,
@@ -297,6 +326,7 @@ pub const DEFAULT: Scene = Scene {
     direction: 0,
     width: 4,
     blend: 0,
+    composite: 0,
     duration: 8,
     repeat: 1,
     strength: 100,
@@ -587,7 +617,13 @@ impl Scene {
         }
         for k in &keys {
             if self.mask[if idle { 2 } else { 0 }][k.id] {
-                frame[k.id] = mix(frame[k.id], bg[k.id], self.opacity as f32 / 100.)
+                let base = frame[k.id];
+                let colour = if index == 0 {
+                    base
+                } else {
+                    composite(base, bg[k.id], self.composite)
+                };
+                frame[k.id] = mix(base, colour, self.opacity as f32 / 100.)
             }
         }
         if idle || (!activity && self.kind == 0) {
@@ -646,19 +682,7 @@ impl Scene {
                 };
                 if power > 0. {
                     let base = frame[k.id];
-                    let colour = match self.blend {
-                        1 | 2 => [0, 8, 16].into_iter().fold(0, |out, shift: u32| {
-                            let a = (base >> shift) & 255;
-                            let b = (tint >> shift) & 255;
-                            let c = if self.blend == 1 {
-                                (a + b).min(255)
-                            } else {
-                                255 - (255 - a) * (255 - b) / 255
-                            };
-                            out | (c << shift)
-                        }),
-                        _ => tint,
-                    };
+                    let colour = composite(base, tint, self.blend);
                     frame[k.id] = mix(base, colour, power * self.strength as f32 / 100.)
                 }
             }

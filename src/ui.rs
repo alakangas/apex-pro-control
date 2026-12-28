@@ -58,6 +58,7 @@ enum Action {
     Test,
     Hall,
     CaptureBottom,
+    ForgetBottom,
     Motion,
     Scenes(bool),
     Mix(Mix),
@@ -119,6 +120,7 @@ struct App {
     panel: usize,
     slot: usize,
     mixer: bool,
+    solo: bool,
     library: scene::Library,
     events: scene::Events,
     background: bool,
@@ -170,7 +172,7 @@ thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
-        gradient_stop:1,scenes:false,panel:0,slot:0,mixer:false,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
+        gradient_stop:1,scenes:false,panel:0,slot:0,solo:false,mixer:false,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
         gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tracks:false,dynamics:false,group:0,node:0,motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
@@ -518,6 +520,9 @@ impl App {
         let hint=match self.hover {
             _ if self.picker.is_some()=>Some("Preview only. Enter uses the colour. Esc cancels. Click Original to reset.".into()),
             Some(Action::Recall)=>Some("Click to select these keys on the layout.".into()),
+            Some(Action::Mix(Mix::Solo))=>Some("Preview just this layer against black. Playback on the keyboard keeps the full mix.".into()),
+            Some(Action::Mix(Mix::Blend(_)))=>Some("Cycle the Base and Idle blend mode. Reactions have their own blend setting.".into()),
+            Some(Action::ForgetBottom)=>Some("Remove this switch’s local calibration. Keyboard settings stay unchanged.".into()),
             Some(Action::Mix(Mix::Toggle))=>Some("Stack up to four scenes. Higher layers draw over lower layers.".into()),
             Some(Action::Mix(Mix::Show(_)))=>Some("Hide or show this entire effect layer.".into()),
             Some(Action::Mix(Mix::Pick(_)))=>Some("Choose a layer to edit. Key counts show the base mask.".into()),
@@ -535,7 +540,8 @@ impl App {
             Some(Action::Fill)=>Some("Previewing the fill. Click to keep it in this layer.".into()),
             Some(Action::Apply) if self.tab==0=>Some("Send the entire lighting design to the keyboard temporarily. Close GG and Prism first.".into()),
             Some(Action::Erase)=>Some("Reveal the layers underneath. For unlit keys, fill with black instead.".into()),
-            Some(Action::Hall)=>Some("Select one key. Keep it released for the first second. Esc stops sampling.".into()),
+            Some(Action::Hall)=>Some("Keep all switches released while the monitor learns rest. Esc stops sampling.".into()),
+            Some(Action::Test) if self.gauge.is_some()=>Some("Stop polling and discard live history. Saved references stay on this PC.".into()),
             Some(Action::Test)=>Some("Show digital key events and hold times in this window.".into()),
             _=>None,
         };
@@ -707,6 +713,13 @@ impl App {
             brush.paint(&mut preview.layers[self.layer], &self.selected)
         }
         self.preview_colour(&mut preview);
+        if self.solo && self.mixer && self.scenes {
+            preview.enabled = [false; 4];
+            preview.enabled[self.slot] = true;
+            preview.layers[0].fill(0);
+            preview.visible = [false; 3];
+            preview.slot_mut(self.slot).composite = 0;
+        }
         let frame = if let Some((idle, page, start)) = self.gallery {
             let id = match self.hover {
                 Some(Action::Choose(i)) => i,
@@ -1174,8 +1187,8 @@ impl App {
         } else {
             format!("{n} keys")
         };
-        if self.gauge.is_some() {
-            p.label((36, 131, 660, 38), "Live Hall monitor", 19, MINT, false);
+        if let Some(g) = &self.gauge {
+            p.label((36,131,695,38),&format!("Live travel    /    {} calibrated    ·    ≈ mm or +counts    ·    Amber = key down",g.calibrated()),16,MINT,false);
             p.label(
                 (727, 131, 308, 38),
                 "Esc to stop    /    Foreground only",
@@ -1216,10 +1229,19 @@ impl App {
                 k.height * 61 - 5,
             );
             let (x, y, w, h) = a;
-            let selected = self.gauge.as_ref().map_or_else(
-                || self.keys.contains(k.id) && !self.testing,
-                |g| g.id == k.id,
-            );
+            if let Some(g) = &self.gauge {
+                g.key(
+                    p,
+                    k.id,
+                    k.label,
+                    a,
+                    self.held[k.id],
+                    self.hover == Some(Action::Switch(k.id)),
+                );
+                self.controls.push((a, Action::Switch(k.id)));
+                continue;
+            }
+            let selected = self.keys.contains(k.id) && !self.testing;
             let down = self.held[k.id];
             let value = self.keys.draft.tenths(k.id);
             let cached = self.base.as_ref().and_then(|(base, _)| base.value(k.id));
@@ -1282,23 +1304,34 @@ impl App {
                 },
                 true,
             );
-            if k.id != 227 && self.gauge.is_none() {
+            if k.id != 227 {
                 self.controls.push((a, Action::Switch(k.id)));
             }
         }
         if let Some(g) = &self.gauge {
-            g.render(p, self.held[g.id]);
+            let id = g.id;
+            let target = self
+                .keys
+                .draft
+                .tenths(id)
+                .or_else(|| self.base.as_ref()?.0.value(id));
+            g.render(p, target);
+            let saved = g.saved();
+            let ready = g.ready();
             self.button(
                 p,
-                (762, 454, 262, 42),
-                if g.span.is_some() {
-                    "Recheck full press"
+                (759, 457, if saved { 175 } else { 268 }, 41),
+                if saved {
+                    "Update full press"
                 } else {
-                    "Set full press"
+                    "Save full press"
                 },
                 Action::CaptureBottom,
-                g.ready(),
+                ready,
             );
+            if saved {
+                self.button(p, (941, 457, 86, 41), "Reset", Action::ForgetBottom, false);
+            }
             self.button(p, (54, 603, 168, 45), "Stop monitor", Action::Test, true);
             return;
         }
@@ -1363,12 +1396,18 @@ impl App {
         );
         p.label(
             (247, 626, 570, 30),
-            "Select one switch and release it before starting the monitor.",
+            "Release all keys when starting. Click any switch to inspect it.",
             15,
             DIM,
             false,
         );
-        self.button(p, (828, 603, 198, 45), "Hall monitor", Action::Hall, true);
+        self.button(
+            p,
+            (828, 603, 198, 45),
+            "Monitor all keys",
+            Action::Hall,
+            true,
+        );
         self.button(
             p,
             (36, 527, 164, 37),
@@ -1550,7 +1589,14 @@ impl App {
             return;
         }
         if self.gauge.is_some()
-            && !matches!(a, Action::Test | Action::Tab(_) | Action::CaptureBottom)
+            && !matches!(
+                a,
+                Action::Test
+                    | Action::Tab(_)
+                    | Action::CaptureBottom
+                    | Action::ForgetBottom
+                    | Action::Switch(_)
+            )
         {
             return;
         }
@@ -1593,7 +1639,17 @@ impl App {
                 self.focus = None;
                 self.drawing = None
             }
+            Action::ForgetBottom => {
+                if let Some(g) = self.gauge.as_mut() {
+                    self.status = g.clear();
+                }
+            }
             Action::Switch(id) => {
+                if let Some(g) = self.gauge.as_mut() {
+                    g.id = id;
+                    self.status="Selected switch changed. Choose Save full press only while holding it down.".into();
+                    return;
+                }
                 self.keys.select(id, unsafe { GetKeyState(17) } < 0);
                 if self.keys.count() == 1
                     && let Some(v) = self
@@ -1704,6 +1760,7 @@ impl App {
             }
             Action::Mix(op) => self.mix_action(h, op),
             Action::Scenes(v) => {
+                self.solo = false;
                 self.mixer = false;
                 self.tracks = false;
                 self.scenes = v;
@@ -2018,7 +2075,7 @@ impl App {
             }
             Action::CaptureBottom => {
                 if let Some(g) = self.gauge.as_mut() {
-                    g.capture();
+                    self.status = g.capture();
                 }
             }
             Action::Hall => {
@@ -2026,21 +2083,14 @@ impl App {
                     self.status = "Finish the current operation before monitoring.".into();
                     return;
                 }
-                if self.keys.count() != 1 {
-                    self.status = "Select one switch to monitor.".into();
-                    return;
-                }
-                let Some(id) = layout()
+                let id = layout()
                     .into_iter()
                     .find(|k| self.keys.contains(k.id))
-                    .map(|k| k.id)
-                else {
-                    return;
-                };
+                    .map_or(4, |k| k.id);
                 let (tx, rx) = mpsc::sync_channel(3);
                 self.action(h, Action::Test);
                 self.gauge = Some(hall::Gauge::new(id, rx));
-                self.submit(h, Request::Hall { id, tx });
+                self.submit(h, Request::Hall { tx });
                 self.status="Live Hall signal   /   Esc stops   /   Ends after 60 seconds or when this window loses focus".into();
             }
             Action::Test => {
@@ -2296,7 +2346,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_ERASEBKGND => return 1,
         WM_TIMER if wp == 4 => APP.with_borrow_mut(|s| {
             if let Some(g) = &mut s.gauge {
-                g.tick(s.held[g.id]);
+                g.tick(&s.held);
             }
         }),
         WM_TIMER if wp == 5 => (),
@@ -2904,6 +2954,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                         s.scenes = c.count() > 1 || c.scene.animated();
                         s.checkpoint();
                         s.slot = 0;
+                        s.solo = false;
                         s.mixer = c.count() > 1;
                         s.saved = c.clone();
                         s.saved_pixels = p;
@@ -3319,6 +3370,10 @@ mod tests {
                     s.testing = true;
                     s.gauge = Some(hall::Gauge::example());
                 });
+                click(350, 465);
+                assert_eq!(APP.with_borrow(|s| s.gauge.as_ref().unwrap().id), 44);
+                click(133, 345);
+                assert_eq!(APP.with_borrow(|s| s.gauge.as_ref().unwrap().id), 4);
                 SendMessageW(h, WM_KILLFOCUS, 0, 0);
                 assert!(APP.with_borrow(|s| !s.testing && s.gauge.is_none()));
                 click(300, 38);
@@ -3432,7 +3487,15 @@ fn mixer_selection_history_and_picker() {
         s.mix_action(h, Mix::New);
         assert_eq!(s.slot, 1);
         assert_eq!(s.studio.slot(1).mask[0], s.selected);
+        let saved = s.studio.clone();
+        s.mix_action(h, Mix::Solo);
+        assert!(s.solo);
+        assert_eq!(saved, s.studio);
+        s.mix_action(h, Mix::Solo);
+        s.mix_action(h, Mix::Blend(-1));
+        assert_eq!(s.studio.slot(1).composite, 6);
         s.mix_action(h, Mix::Copy);
+        assert_eq!(s.studio.slot(2).composite, 6);
         s.mix_action(h, Mix::Move(-1));
         s.mix_action(h, Mix::Remove);
         s.undo();
@@ -3578,6 +3641,8 @@ fn render_review() {
                     s.gauge = Some(hall::Gauge::example());
                     s.held.fill(false);
                     s.held[4] = true;
+                    s.held[26] = true;
+                    s.held[44] = true;
                     s.status = "Simulated Hall signal   /   Example only".into();
                 }
                 if i == 17 {

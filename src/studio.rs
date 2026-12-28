@@ -273,12 +273,16 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let multi = self.count() > 1
+        let compositing = (0..self.count()).any(|i| self.slot(i).composite != 0);
+        let multi = compositing
+            || self.count() > 1
             || !self.enabled[0]
             || self.amount[0] != 100
             || self.scene.edge != 0
             || self.scene.triggers.contains(&false);
-        let mut b = if multi {
+        let mut b = if compositing {
+            b"APC1610v7".to_vec()
+        } else if multi {
             b"APC1610v6".to_vec()
         } else {
             b"APC1610v5".to_vec()
@@ -292,6 +296,9 @@ impl Studio {
             }
             let a = self.slot(i);
             if multi {
+                if compositing {
+                    b.push(a.composite);
+                }
                 b.push(a.edge);
                 for chunk in a.triggers.as_chunks::<8>().0 {
                     b.push(
@@ -329,7 +336,8 @@ impl Studio {
             s.layers[0] = colors;
             return Some((s, pixels));
         }
-        let multi = bytes.starts_with(b"APC1610v6");
+        let compositing = bytes.starts_with(b"APC1610v7");
+        let multi = compositing || bytes.starts_with(b"APC1610v6");
         let body = if multi || bytes.starts_with(b"APC1610v5") {
             let mut tail = &bytes[9..];
             let n = if multi {
@@ -352,6 +360,16 @@ impl Studio {
                     s.enabled[i] = cfg[0] == 1;
                     s.amount[i] = cfg[1];
                 }
+                let mode = if compositing {
+                    let (v, r) = tail.split_first()?;
+                    if *v as usize >= crate::scene::MODES.len() {
+                        return None;
+                    }
+                    tail = r;
+                    *v
+                } else {
+                    0
+                };
                 let trigger = if multi {
                     let (cfg, r) = tail.split_at_checked(33)?;
                     tail = r;
@@ -360,6 +378,7 @@ impl Studio {
                     None
                 };
                 let mut a = Scene::decode(&mut tail)?;
+                a.composite = mode;
                 if let Some(cfg) = trigger {
                     if cfg[0] > 2 {
                         return None;
@@ -435,6 +454,28 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn composite_modes() {
+        let mut st = INITIAL;
+        st.layers[0].fill(0x804020);
+        st.scene.base = 1;
+        st.scene.mask[0].fill(false);
+        st.scene.mask[0][4] = true;
+        st.scene.composite = 3;
+        let frame = st.frame();
+        assert_eq!(frame[4], 0);
+        assert_eq!(frame[7], 0x804020);
+        for mode in 1..=6 {
+            st.scene.composite = mode;
+            let mut data = st.encode(&[0; 640]);
+            assert_eq!(data[8], b'7');
+            assert_eq!(Studio::decode(&data).unwrap().0, st);
+            data[12] = 7;
+            assert!(Studio::decode(&data).is_none());
+        }
+        st.scene.composite = 1;
+        assert_eq!(st.frame()[4], 0x804020);
+    }
     #[test]
     fn independent_effect_layers() {
         let mut st = INITIAL;

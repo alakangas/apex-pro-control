@@ -54,3 +54,9 @@ Provide direct stop dragging for the custom gradient, additional spatial mapping
 ## Independent effect layers
 
 Support one to four ordered scenes above the painted layers. Each has separate base, reactive and idle masks, animation timing, imported track edits, gradient, visibility and opacity. Render in the same order locally and over USB. Support new layers limited to the selection, independent duplication, reorder, visibility, undo and removal. Preserve the shared keyboard event clock and bound its history to the longest active reaction. Make audition local and keep the committed composite untouched. Keep legacy single-scene saves compatible with version 5 when possible and validate every referenced recipe before opening layered files.
+
+## Live board and calibration
+
+Read all five Hall banks sequentially with one outstanding request and show only complete sweeps. Keep the existing foreground session limit and fail closed on unexpected input. Display only mapped Nordic switches. Capture stable released and comfortable full-press medians per key. Persist only explicitly saved anchors locally by keyboard identity and firmware. Reject stale baselines. Show the excess signal above that fixed reference separately in counts. Keep individual reset available. Never infer pressure, wear or stored actuation changes from signal amplitude.
+
+Support blend modes for the spatial effect of each scene, preserving masks and independent reaction blending. Keep legacy designs readable and share one renderer for previews and playback.

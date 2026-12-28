@@ -2,11 +2,14 @@ use apex_pro_control::*;
 use hidapi::HidApi;
 use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
+pub struct Sweep {
+    pub board: [u8; 32],
+    pub values: [u16; 256],
+}
 pub enum Request {
     Detect,
     Hall {
-        id: usize,
-        tx: std::sync::mpsc::SyncSender<u16>,
+        tx: std::sync::mpsc::SyncSender<Sweep>,
     },
     Playback(std::sync::mpsc::Receiver<Colors>),
     Preview {
@@ -142,11 +145,16 @@ pub fn run(action: Request) -> Result<Reply, String> {
             };
             let kbd = read(false)?;
             let leds = read(true)?;
-            if let Request::Hall { id, tx } = action {
+            if let Request::Hall { tx } = action {
                 if kbd != "4.16.8" || leds != "4.16.8" {
                     return Err("Hall monitor requires firmware 4.16.8.".into());
                 }
-                return monitor(&device, id, tx);
+                use sha2::{Digest, Sha256};
+                let mut key = Sha256::new();
+                key.update(b"1038:1610/4.16.8/");
+                key.update(info.path().to_bytes());
+                key.update(info.serial_number().unwrap_or_default().as_bytes());
+                return monitor(&device, key.finalize().into(), tx);
             }
             if let Request::Preview {
                 map,
@@ -441,14 +449,17 @@ fn filtered(body: &[u8], column: usize) -> Option<u16> {
 }
 fn monitor(
     device: &hidapi::HidDevice,
-    id: usize,
-    tx: std::sync::mpsc::SyncSender<u16>,
+    board: [u8; 32],
+    tx: std::sync::mpsc::SyncSender<Sweep>,
 ) -> Result<Reply, String> {
     use std::time::{Duration, Instant};
-    let (req, col) = sensor_request(id).ok_or("Select a Hall switch.")?;
+    let banks: Vec<_> = profiles::SCAN_ORDER
+        .chunks(14)
+        .map(|ids| (sensor_request(ids[0] as usize).unwrap().0, ids))
+        .collect();
     let start = Instant::now();
     let mut body = [0; 65];
-    // Reports have no bank echo. Keep one bank for the session, fail on
+    // Reports have no bank echo. One synchronous transaction at a time. Fail on
     // pending data, malformed input or timeouts. Never resync by guessing.
     for i in 0..1200 {
         if start.elapsed() >= Duration::from_secs(60) {
@@ -458,18 +469,26 @@ fn monitor(
         if i % 10 == 0 {
             conflicts()?;
         }
-        if device.read_timeout(&mut body, 2).ok() != Some(0) {
-            return Err("Unexpected pending input. Restart the monitor.".into());
+        let mut frame = Sweep {
+            board,
+            values: [0; 256],
+        };
+        for (req, ids) in &banks {
+            if device.read_timeout(&mut body, 2).ok() != Some(0) {
+                return Err("Unexpected pending input. Restart the monitor.".into());
+            }
+            if device.write(req).ok() != Some(65) {
+                return Err("Sensor request failed.".into());
+            }
+            let n = device
+                .read_timeout(&mut body, 650)
+                .map_err(|_| "Sensor read failed.")?;
+            for (col, &id) in ids.iter().enumerate() {
+                frame.values[id as usize] = filtered(&body[..n], col)
+                    .ok_or("Missing or unexpected Hall response. Monitor stopped.")?;
+            }
         }
-        if device.write(&req).ok() != Some(65) {
-            return Err("Sensor request failed.".into());
-        }
-        let n = device
-            .read_timeout(&mut body, 650)
-            .map_err(|_| "Sensor read failed.")?;
-        let v = filtered(&body[..n], col)
-            .ok_or("Missing or unexpected Hall response. Monitor stopped.")?;
-        match tx.try_send(v) {
+        match tx.try_send(frame) {
             Ok(()) => (),
             Err(std::sync::mpsc::TrySendError::Disconnected(_)) => break,
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -479,7 +498,7 @@ fn monitor(
         std::thread::sleep(Duration::from_millis(50).saturating_sub(tick.elapsed()));
     }
     Ok(Reply::Message(
-        "Hall monitoring ended. No sensor data saved.".into(),
+        "Hall monitoring ended. Live history discarded.".into(),
     ))
 }
 #[test]
@@ -499,13 +518,14 @@ fn sensor_frames() {
     assert!(filtered(&b, i).is_none());
 }
 #[test]
-#[ignore = "One bounded A-key sensor check. Keep A released during the first second."]
+#[ignore = "Full sweeps with an A-key summary. Keep A released during the first second."]
 fn physical_hall_a() {
     let (tx, rx) = std::sync::mpsc::sync_channel(3);
-    let worker = std::thread::spawn(move || run(Request::Hall { id: 4, tx }));
+    let worker = std::thread::spawn(move || run(Request::Hall { tx }));
     let mut baseline = Vec::new();
     let (mut low, mut high, mut end, mut count) = (u16::MAX, 0, 0, 0);
-    for v in rx.iter().take(900) {
+    for frame in rx.iter().take(450) {
+        let v = frame.values[4];
         if count < 12 {
             baseline.push(v);
         }
@@ -517,9 +537,40 @@ fn physical_hall_a() {
     drop(rx);
     worker.join().unwrap().unwrap();
     baseline.sort();
-    assert_eq!(count, 900);
+    assert_eq!(count, 450);
     println!(
         "A only: count={count} rest={} minimum={low} maximum={high} end={end}",
         baseline[6]
     );
+}
+
+#[test]
+#[ignore = "Read-only full-board Hall timing check, no key history retained"]
+fn physical_sweeps() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(3);
+    let worker = std::thread::spawn(move || run(Request::Hall { tx }));
+    let mut valid = [false; 256];
+    let start = std::time::Instant::now();
+    let mut count = 0;
+    for frame in rx.iter().take(100) {
+        count += 1;
+        for (ok, v) in valid.iter_mut().zip(frame.values) {
+            *ok |= (337..=3959).contains(&v);
+        }
+    }
+    drop(rx);
+    worker.join().unwrap().unwrap();
+    let keys = layout()
+        .into_iter()
+        .filter(|k| actuation::adjustable(k.id))
+        .collect::<Vec<_>>();
+    println!(
+        "{} sweeps in {:?}, {}/{} switches in range",
+        count,
+        start.elapsed(),
+        keys.iter().filter(|k| valid[k.id]).count(),
+        keys.len()
+    );
+    assert_eq!(count, 100);
+    assert!(keys.iter().all(|k| valid[k.id]));
 }

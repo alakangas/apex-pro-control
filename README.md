@@ -8,7 +8,7 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it locally, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
-Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Preview 8 opens versions 1 through 6. Layered designs and custom triggers use version 6. Simpler designs still save as version 5. A legacy media-button gradient origin maps to the adjacent numpad minus key.
+Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Preview 9 opens versions 1 through 7. Custom scene blending uses version 7. Layered designs and custom triggers otherwise use version 6. Simpler designs still save as version 5. A legacy media-button gradient origin maps to the adjacent numpad minus key.
 
 **Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
@@ -23,6 +23,8 @@ Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals l
 Open **Lighting → Scenes & reactions**. Choose a Base, then select **Reactive → Ripple** and press a key. Click the layout to try a simulated event. **Play preview** animates locally. Drag the timeline to pause and inspect a moment, then advance by 0.1 seconds or resume. Toggle **Full colour** to fill the keycaps. **Play on keyboard** starts temporary USB output with GG and other controllers closed.
 
 Open **Effect layers** to combine up to four scenes. Select keys, add an effect, then choose **Edit layer**. Duplicate, reorder, hide or adjust opacity while watching the preview. Try the Three-Zones example from the release. Press WASD to send ripples across the base while the numpad runs independently.
+
+Use the arrows beside **Solo** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Difference. Blending affects Base and Idle within their masks. Reactions have their own blend control. Solo previews the selected layer on black in Normal mode. The full mix still goes to USB and saved files.
 
 ![Effect layers with independent animations](docs/layers.png)
 
@@ -51,9 +53,15 @@ In Actuation choose **Test keys**. Held positions light up in amber. A two-secon
 
 ### Live Hall monitor
 
-Close GG and other controllers. In **Actuation**, select one switch and click **Hall monitor**. Leave the key released for a second. Hold it fully down for one second and click **Set full press** while holding it. Release and press slowly to see estimated travel. The app fits the keyboard’s nonlinear sensitivity curve to those two readings, assuming a 4.0 mm stroke. [How the estimate works](docs/hall-monitor.md)
+Close GG and other controllers. Open **Actuation → Monitor all keys**. Leave the keys released while the app checks rest. The layout shows 62 Hall switches together. Click any switch to inspect its signal and recent history.
 
-The graph shows filtered sensor counts above rest. Amber marks Windows key-down. The numbers printed on the keycaps are configured settings. Esc, a tab change, focus loss or 60 seconds ends the test and discards the reference points and history.
+To calibrate a key, hold it at a comfortable full press for about a second and click **Save full press** while holding it. Repeat for each key you want in millimetres. No extra pressure is necessary. **Reset** clears only the selected switch’s local reference.
+
+- Teal numbers show estimated travel on a nominal 4.0 mm scale. Uncalibrated switches show the change in sensor counts. A dot means little or no change.
+- Amber outlines show Windows key-down. The white mark on the detail bar is the draft or snapshot target when available.
+- **Aftertouch** shows counts beyond your saved full press. Pink highlights excess above 16 counts. This signal is not a force measurement or MIDI output.
+
+Esc, a tab change, focus loss or 60 seconds ends the test and discards live history. The app keeps saved references on this PC. [Sampling, calibration and limitations](docs/hall-monitor.md)
 
 ![Live Hall monitor with simulated data](docs/hall.png)
 

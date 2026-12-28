@@ -12,6 +12,8 @@ pub(super) enum Mix {
     Move(i8),
     Amount(i8),
     Select,
+    Solo,
+    Blend(i8),
 }
 impl App {
     pub(super) fn mix_action(&mut self, h: HWND, op: Mix) {
@@ -25,7 +27,26 @@ impl App {
         self.node = 0;
         self.group = 0;
         match op {
-            Toggle => self.mixer = !self.mixer,
+            Toggle => {
+                self.solo = false;
+                self.mixer = !self.mixer;
+            }
+            Solo => {
+                self.solo = !self.solo;
+                self.status = if self.solo {
+                    "Solo preview on black. USB output keeps the full mix."
+                } else {
+                    "Full mix preview."
+                }
+                .into();
+            }
+            Blend(dir) => {
+                self.checkpoint();
+                let a = self.studio.slot_mut(i);
+                a.composite = (a.composite as i8 + dir).rem_euclid(scene::MODES.len() as i8) as u8;
+                self.status =
+                    "Blend affects Base and Idle. Set reaction blending in Colour & motion.".into();
+            }
             Pick(j) if j < n => {
                 self.slot = j;
                 self.panel = 0;
@@ -58,6 +79,7 @@ impl App {
                 self.play(h);
             }
             Edit => {
+                self.solo = false;
                 self.mixer = false;
                 self.panel = 0;
                 self.status = if !self.studio.enabled[i] {
@@ -117,6 +139,8 @@ impl App {
             let ink = if visible { INK } else { DIM };
             p.label((96, y, 33, 41), &(j + 1).to_string(), 15, MINT, true);
             let mut sample = [0; 256];
+            let mut a = a;
+            a.composite = 0;
             a.render(&self.library, &self.events, self.time(), &mut sample);
             let mut colours = layout()
                 .into_iter()
@@ -177,23 +201,33 @@ impl App {
             Action::Mix(Select),
             false,
         );
-        p.label((726, 485, 102, 34), "Opacity", 15, DIM, false);
-        self.button(p, (840, 485, 38, 34), "−", Action::Mix(Amount(-5)), false);
+        self.button(p, (719, 480, 88, 31), "Solo", Action::Mix(Solo), self.solo);
+        self.button(p, (813, 480, 36, 31), "‹", Action::Mix(Blend(-1)), false);
+        self.button(
+            p,
+            (853, 480, 137, 31),
+            scene::MODES[self.studio.slot(i).composite as usize],
+            Action::Mix(Blend(1)),
+            false,
+        );
+        self.button(p, (994, 480, 36, 31), "›", Action::Mix(Blend(1)), false);
+        p.label((726, 515, 102, 30), "Opacity", 15, DIM, false);
+        self.button(p, (840, 515, 38, 30), "−", Action::Mix(Amount(-5)), false);
         p.label(
-            (881, 485, 107, 34),
+            (881, 515, 107, 30),
             &format!("{}%", self.studio.amount[i]),
             16,
             INK,
             true,
         );
-        self.button(p, (992, 485, 38, 34), "+", Action::Mix(Amount(5)), false);
+        self.button(p, (992, 515, 38, 30), "+", Action::Mix(Amount(5)), false);
         for (x, name, op, ok) in [
             (719, "Move up", Move(1), i + 1 < n),
             (877, "Move down", Move(-1), i > 0),
             (719, "Duplicate", Copy, n < 4),
             (877, "Remove", Remove, n > 1),
         ] {
-            let area = (x, if matches!(op, Move(_)) { 530 } else { 575 }, 152, 35);
+            let area = (x, if matches!(op, Move(_)) { 550 } else { 586 }, 152, 31);
             if ok {
                 self.button(p, area, name, Action::Mix(op), false);
             } else {
