@@ -65,3 +65,35 @@ Logical usage order is 04–28, 2A–39, 64, 87–8B, E0–E7, F0, inclusive in 
 The observed GG save path delegates model-specific work to a device callback and updates the application's slot association. The separate investigation reproduced the stored 13 KiB extent of family 02 from official saves on a spare slot. It observed **40 blocks of 1,024 bytes** staged for family 02, with zeros beyond the observed read extent, and **12 blocks of 1,024 bytes** for family 03. This does not establish a partition boundary, erase rule or final commit command. The device-specific encoder, preservation of unknown fields, integrity checks and rollback remain unresolved.
 
 In one official rollback attempt the exceptional Left GUI pair was already present in the outbound profile. A successful transfer cannot establish that the generated content is correct. Keep individual profile reads separate from write authorization. No persistent writer is included.
+
+### Official save sequence observed on a spare slot
+
+These are observations for interpreting existing evidence. There is no verified transaction or recovery specification. Offsets in this table include report ID 00. The stage names describe relative order and do not imply erase, commit or rollback semantics.
+
+| Report | Observed fields | Evidence limit |
+|---|---|---|
+| Output 88 | Slot at 3 and family at 4, reserved byte 2 zero | Before each family |
+| Feature 03 | Relative offset at 3 and size at 5, both uint16 LE, data at 7 | Two 512-byte windows per block |
+| Output 05 | Slot at 3, family at 4, uint32 LE offset at 5, uint16 LE size at 9 | After staging a 1,024-byte block |
+| Output EB | Slot at 2 | Between family 02 and family 03, purpose unknown |
+| Output 89 | Slot at 2 | Selection observed after storage operations, no proof of successful save |
+
+Afterward GG also exchanged lighting and version messages. Acknowledgements, interrupted saves, finalization and integrity generation are unresolved. Do not replay a trace as a backup restore operation.
+
+### Family 02 observations
+
+Offsets below exclude USB framing. Evidence comes from repeated reads on one board. These are associations rather than instructions for editing an image.
+
+| Image offsets | Observation |
+|---|---|
+| 0000–0001 | Version 15, uint16 LE |
+| 0002 onward | Profile name. GG has 24 entries in its name buffer. Only short ASCII names have been tested. |
+| 0946–098B and 098C–09D1 | Two candidate 70-byte spans with 68 interior positions each |
+| 0964 and 09AA | Position 30 in each span correlated with A. High/low changed from 50/46 to 64/59 and back during the official trial. |
+| 0980 and 09C6 | Position 58 correlated with Left GUI. Stored 63/58 persisted even when GG's effective value returned to 50/46. |
+| 09D3 | One byte changed from 01 to 00 during recovery. Possible mode field, unconfirmed. |
+| 09D4 | Decimal values 8, 10 and 13 coincided with uniform 1.4, 1.8 and 2.4 mm maps when 09D3 was zero. Do not extrapolate. |
+| 310C–310F | Four changing bytes of unknown purpose |
+| 3110–33FF | Trailing fill changed from 00 to FF during recovery |
+
+Across four independent copies after recovery, both families agreed in every slot. The recovered spare slot differed from the initial image by 150 bytes in family 02 and 1,325 in family 03. All GG configuration fields matched their original values. The effective Left GUI value changed without any change to the candidate array between the mismatched and recovered states. This is why the app does not infer a live baseline by reading those arrays or assuming the same order as command 31.
