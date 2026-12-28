@@ -368,12 +368,12 @@ impl App {
         }
         if a.base == 8 || a.base == 0 && self.brush.mode >= 4 {
             self.ramp(p, 60, 481, 486);
-            for i in 0..5 {
+            for (i, &colour) in a.stops.iter().enumerate() {
                 let b = (52 + i as i32 * 72, 521, 65, 31);
                 if self.gradient_stop == i {
                     p.fill(b, INK, 9)
                 }
-                p.fill((b.0 + 3, b.1 + 3, 59, 25), a.stops[i], 7);
+                p.fill((b.0 + 3, b.1 + 3, 59, 25), colour, 7);
                 self.controls.push((b, Action::Point(i)));
             }
             self.colour_button(
