@@ -1,7 +1,7 @@
 use super::*;
 impl App {
     pub(super) fn track_data(&self) -> Option<(usize, usize, scene::Edit)> {
-        let scene = &self.studio.scene;
+        let scene = self.studio.slot(self.slot);
         let id = if self.panel == 2 {
             scene.idle
         } else {
@@ -86,7 +86,7 @@ impl App {
             }
             _ => return,
         }
-        let all = &self.studio.scene.edits;
+        let all = &self.studio.slot(self.slot).edits;
         let Some(slot) = all
             .iter()
             .position(|x| x.recipe == edit.recipe && x.group == edit.group)
@@ -95,7 +95,7 @@ impl App {
             self.status = "This design has 16 edited tracks. Reset a track to free a slot.".into();
             return;
         };
-        if code != 10 && self.studio.scene.edits[slot] == edit {
+        if code != 10 && self.studio.slot(self.slot).edits[slot] == edit {
             return;
         }
         if self.sliding != Some(true) {
@@ -104,7 +104,7 @@ impl App {
         if self.sliding.is_some() {
             self.sliding = Some(true);
         }
-        self.studio.scene.edits[slot] = if code == 10 {
+        self.studio.slot_mut(self.slot).edits[slot] = if code == 10 {
             scene::Edit::default()
         } else {
             edit

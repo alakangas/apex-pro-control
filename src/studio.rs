@@ -1,9 +1,14 @@
 //! Editable RGB layers. Only the flattened frame crosses the USB boundary.
 use crate::{Colors, layout, load_design};
 pub const CLEAR: u32 = 0x1000000;
-#[derive(Clone, Copy, Debug, PartialEq)]
+use crate::scene::{Library, Scene};
+use std::sync::Arc;
+#[derive(Clone, Debug, PartialEq)]
 pub struct Studio {
-    pub scene: crate::scene::Scene,
+    pub scene: Scene,
+    overlays: Vec<Arc<Scene>>,
+    pub enabled: [bool; 4],
+    pub amount: [u8; 4],
     pub layers: [Colors; 3],
     pub opacity: [u8; 3],
     pub visible: [bool; 3],
@@ -14,6 +19,9 @@ pub struct Studio {
 }
 pub const INITIAL: Studio = Studio {
     scene: crate::scene::DEFAULT,
+    overlays: Vec::new(),
+    enabled: [true; 4],
+    amount: [100; 4],
     layers: [[0x60baff; 256], [CLEAR; 256], [CLEAR; 256]],
     opacity: [100; 3],
     visible: [true; 3],
@@ -135,11 +143,70 @@ impl Brush {
     }
 }
 impl Studio {
+    pub fn count(&self) -> usize {
+        1 + self.overlays.len()
+    }
+    pub fn slot(&self, i: usize) -> &Scene {
+        if i == 0 {
+            &self.scene
+        } else {
+            &self.overlays[i - 1]
+        }
+    }
+    pub fn slot_mut(&mut self, i: usize) -> &mut Scene {
+        if i == 0 {
+            &mut self.scene
+        } else {
+            Arc::make_mut(&mut self.overlays[i - 1])
+        }
+    }
+    pub fn append(&mut self, scene: Scene) -> bool {
+        if self.count() >= 4 {
+            return false;
+        }
+        self.overlays.push(Arc::new(scene));
+        true
+    }
+    pub fn swap(&mut self, i: usize, j: usize) {
+        let tmp = *self.slot(i);
+        *self.slot_mut(i) = *self.slot(j);
+        *self.slot_mut(j) = tmp;
+        self.enabled.swap(i, j);
+        self.amount.swap(i, j);
+    }
+    pub fn remove(&mut self, i: usize) {
+        if i >= self.count() || self.count() == 1 {
+            return;
+        }
+        for k in i..self.count() - 1 {
+            self.swap(k, k + 1);
+        }
+        self.overlays.pop();
+        let n = self.count();
+        self.enabled[n] = true;
+        self.amount[n] = 100;
+    }
+    pub fn compatible(&self, lib: &Library) -> bool {
+        (0..self.count()).all(|i| self.slot(i).compatible(lib))
+    }
+    pub fn scenes_active(&self) -> bool {
+        (0..self.count()).any(|i| self.enabled[i] && self.amount[i] > 0 && self.slot(i).animated())
+    }
+    pub fn lifetime(&self) -> u64 {
+        (0..self.count())
+            .map(|i| {
+                let a = self.slot(i);
+                a.duration as u64 * 100 * a.repeat as u64
+            })
+            .max()
+            .unwrap_or(0)
+            .max(1500)
+    }
     pub fn frame(&self) -> Colors {
         self.at(0)
     }
     pub fn animated(&self) -> bool {
-        self.scene.animated() || (0..3).any(|i| self.visible[i] && self.effect[i] != 0)
+        self.scenes_active() || (0..3).any(|i| self.visible[i] && self.effect[i] != 0)
     }
     pub fn at(&self, ms: u64) -> Colors {
         self.render(
@@ -186,7 +253,18 @@ impl Studio {
             }
             frame[id] = c;
         }
-        self.scene.render(library, events, ms, &mut frame);
+        for i in 0..self.count() {
+            if !self.enabled[i] || self.amount[i] == 0 {
+                continue;
+            }
+            let before = frame;
+            self.slot(i).render(library, events, ms, &mut frame);
+            if self.amount[i] < 100 {
+                for (v, base) in frame.iter_mut().zip(before) {
+                    *v = mix(base, *v, self.amount[i] as f32 / 100.);
+                }
+            }
+        }
         if self.brightness != 100 {
             for c in &mut frame {
                 *c = mix(0, *c, self.brightness as f32 / 100.);
@@ -195,12 +273,40 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let mut b = b"APC1610v5".to_vec();
-        self.scene.encode(&mut b);
-        self.scene.encode_edits(&mut b);
-        let a = &self.scene;
-        b.extend(a.end_tint.to_be_bytes());
-        b.extend([a.colour_mode, a.direction, a.width, a.blend]);
+        let multi = self.count() > 1
+            || !self.enabled[0]
+            || self.amount[0] != 100
+            || self.scene.edge != 0
+            || self.scene.triggers.contains(&false);
+        let mut b = if multi {
+            b"APC1610v6".to_vec()
+        } else {
+            b"APC1610v5".to_vec()
+        };
+        if multi {
+            b.push(self.count() as u8);
+        }
+        for i in 0..self.count() {
+            if multi {
+                b.extend([self.enabled[i] as u8, self.amount[i]]);
+            }
+            let a = self.slot(i);
+            if multi {
+                b.push(a.edge);
+                for chunk in a.triggers.chunks_exact(8) {
+                    b.push(
+                        chunk
+                            .iter()
+                            .enumerate()
+                            .fold(0, |bits, (j, &on)| bits | ((on as u8) << j)),
+                    );
+                }
+            }
+            a.encode(&mut b);
+            a.encode_edits(&mut b);
+            b.extend(a.end_tint.to_be_bytes());
+            b.extend([a.colour_mode, a.direction, a.width, a.blend]);
+        }
         b.push(self.brightness);
         for i in 0..3 {
             b.extend([
@@ -223,22 +329,64 @@ impl Studio {
             s.layers[0] = colors;
             return Some((s, pixels));
         }
-        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v5") {
-            s.scene = crate::scene::Scene::decode(&mut tail)?;
-            s.scene.decode_edits(&mut tail)?;
-            let (options, body) = tail.split_at_checked(8)?;
-            let a = &mut s.scene;
-            a.end_tint = u32::from_be_bytes(options[..4].try_into().ok()?);
-            [a.colour_mode, a.direction, a.width, a.blend] = options[4..].try_into().ok()?;
-            if a.end_tint > 0xffffff
-                || a.colour_mode > 2
-                || a.direction > 3
-                || !(1..=16).contains(&a.width)
-                || a.blend > 2
-            {
+        let multi = bytes.starts_with(b"APC1610v6");
+        let body = if multi || bytes.starts_with(b"APC1610v5") {
+            let mut tail = &bytes[9..];
+            let n = if multi {
+                let (v, r) = tail.split_first()?;
+                tail = r;
+                *v as usize
+            } else {
+                1
+            };
+            if !(1..=4).contains(&n) {
                 return None;
             }
-            body
+            for i in 0..n {
+                if multi {
+                    let (cfg, r) = tail.split_at_checked(2)?;
+                    tail = r;
+                    if cfg[0] > 1 || cfg[1] > 100 {
+                        return None;
+                    }
+                    s.enabled[i] = cfg[0] == 1;
+                    s.amount[i] = cfg[1];
+                }
+                let trigger = if multi {
+                    let (cfg, r) = tail.split_at_checked(33)?;
+                    tail = r;
+                    Some(cfg)
+                } else {
+                    None
+                };
+                let mut a = Scene::decode(&mut tail)?;
+                if let Some(cfg) = trigger {
+                    if cfg[0] > 2 {
+                        return None;
+                    }
+                    a.edge = cfg[0];
+                    a.triggers = std::array::from_fn(|j| cfg[1 + j / 8] & (1 << (j % 8)) != 0);
+                }
+                a.decode_edits(&mut tail)?;
+                let (options, r) = tail.split_at_checked(8)?;
+                tail = r;
+                a.end_tint = u32::from_be_bytes(options[..4].try_into().ok()?);
+                [a.colour_mode, a.direction, a.width, a.blend] = options[4..].try_into().ok()?;
+                if a.end_tint > 0xffffff
+                    || a.colour_mode > 2
+                    || a.direction > 3
+                    || !(1..=16).contains(&a.width)
+                    || a.blend > 2
+                {
+                    return None;
+                }
+                if i == 0 {
+                    s.scene = a;
+                } else {
+                    s.append(a);
+                }
+            }
+            tail
         } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
             s.scene = crate::scene::Scene::decode(&mut tail)?;
             s.scene.decode_edits(&mut tail)?;
@@ -288,6 +436,54 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn independent_effect_layers() {
+        let mut st = INITIAL;
+        st.scene.base = 1;
+        let mut a = crate::scene::DEFAULT;
+        a.kind = 4;
+        a.tint = 0xff0000;
+        a.triggers.fill(false);
+        a.triggers[4] = true;
+        a.mask[1].fill(false);
+        a.mask[1][22] = true;
+        a.edge = 1;
+        st.append(a);
+        st.amount[1] = 50;
+        let lib = Library::default();
+        let mut events = crate::scene::Events::default();
+        events.hit(10, 4);
+        events.event(12, 7, true);
+        assert_eq!(st.render(12, &lib, &events)[22], 0);
+        events.event(14, 4, true);
+        let frame = st.render(14, &lib, &events);
+        assert_eq!((frame[4], frame[22]), (0, 0x800000));
+        st.swap(0, 1);
+        assert_eq!(st.render(14, &lib, &events)[22], 0);
+        st.enabled[1] = false;
+        assert_ne!(st.render(14, &lib, &events)[22], 0);
+        for _ in 0..2 {
+            assert!(st.append(a));
+        }
+        assert!(!st.append(a));
+        st.slot_mut(3).duration = 30;
+        st.slot_mut(3).repeat = 4;
+        assert_eq!(st.lifetime(), 12000);
+        let mut b = st.encode(&[9; 640]);
+        assert_eq!(&b[..9], b"APC1610v6");
+        assert_eq!(Studio::decode(&b).unwrap().0, st);
+        for (i, v) in [(9, 0), (9, 5), (10, 2), (11, 101), (12, 3)] {
+            let original = b[i];
+            b[i] = v;
+            assert!(Studio::decode(&b).is_none());
+            b[i] = original;
+        }
+        st.slot_mut(3).base = 9;
+        assert!(!st.compatible(&lib));
+        st.remove(3);
+        assert!(st.compatible(&lib));
+        assert!(Studio::decode(&b[..b.len() - 1]).is_none());
+    }
+    #[test]
     fn static_output_does_not_pulse() {
         for c in [0xff646e, 0] {
             let mut st = INITIAL;
@@ -324,11 +520,11 @@ mod tests {
         st.scene.points[2] = 63;
         st.scene.base = 8;
         let bytes = st.encode(&[77; 640]);
-        assert_eq!(Studio::decode(&bytes), Some((st, [77; 640])));
+        assert_eq!(Studio::decode(&bytes), Some((st.clone(), [77; 640])));
         let mut legacy = b"APC1610v3".to_vec();
         st.scene.encode(&mut legacy);
         legacy.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
-        assert_eq!(Studio::decode(&legacy), Some((st, [77; 640])));
+        assert_eq!(Studio::decode(&legacy), Some((st.clone(), [77; 640])));
         let mut old = b"APC1610v2".to_vec();
         old.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
         assert_eq!(Studio::decode(&old), Some((INITIAL, [77; 640])));
@@ -369,7 +565,7 @@ mod tests {
         assert_ne!(s.at(0), s.at(750));
         assert_eq!(s.at(0), s.at(3000));
         s.reverse[0] = true;
-        let mut forward = s;
+        let mut forward = s.clone();
         forward.reverse[0] = false;
         assert_eq!(s.at(750), forward.at(2250));
         assert_eq!(Studio::decode(&s.encode(&[0; 640])).unwrap().0, s);

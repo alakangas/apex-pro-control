@@ -24,10 +24,10 @@ Use `cargo test --locked --all-targets` for offline tests. The ignored scene_ref
 
 ## Scope
 
-The native editor supports the local playback controls documented in the README. It does not yet include a full editor for individual imported graphic tracks, automatic profile switching, audio or screen capture, image sync or persistent keyboard programming. The analog actuation transport for this model is unverified. Only the focused test window shows switch hold durations. For the physical sensitivity bar on tested firmware, open Actuation → Sensitivity on the keyboard itself.
+The editor supports up to four scenes, each with its own tracks, trigger keys, event types and output masks. Each layer blends into the result below it. The app shares one playback clock and keyboard event stream across the stack. The [Hall monitor](hall-monitor.md) runs separately. Screen and audio capture, image sync, automatic profile switching and persistent lighting writes remain outside this build.
 
 ## Editing a library scene
 
-Version 4 designs store up to 16 track overrides with up to 24 stops each. A track groups zones sharing the same role, period, wavelength and stops. The distance at each zone stays intact. If Base and Idle use the same recipe they share its edits. Other designs and the source library stay unchanged. Reset track frees its override. The first stop stays at zero. Drag other stops within the interval between their neighbours. A single drag counts as one undo.
+Since version 4, each scene can store up to 16 track overrides with up to 24 stops each. A track groups zones sharing the same role, period, wavelength and stops. The distance at each zone stays intact. If Base and Idle use the same recipe they share its edits. Other designs and the source library stay unchanged. Reset track frees its override. The first stop stays at zero. Drag other stops within the interval between their neighbours. A single drag counts as one undo.
 
 The library fingerprint must match when opening a design that uses an imported scene or retains any imported track edits. Keep the matching Scenes.apexrgb beside the executable. The browser uses synthetic key activity for previews. The 12-second ruler wraps during playback without restarting the underlying effect.

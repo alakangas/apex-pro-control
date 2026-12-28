@@ -57,8 +57,10 @@ enum Action {
     Redo,
     Test,
     Hall,
+    CaptureBottom,
     Motion,
     Scenes(bool),
+    Mix(Mix),
     Panel(usize),
     Recipe(bool),
     Browse(i8),
@@ -75,6 +77,8 @@ enum Action {
     Tint(u32),
     Knob(usize, i8),
     Scope(bool),
+    Edge(u8),
+    Recall,
     TryHit,
     IdleTest,
     Flip,
@@ -91,6 +95,7 @@ enum Action {
     Stream,
     Same,
     Custom,
+    Pick(Pick),
     File(bool),
     Apply,
     Restore,
@@ -112,6 +117,8 @@ struct App {
     gradient_stop: usize,
     scenes: bool,
     panel: usize,
+    slot: usize,
+    mixer: bool,
     library: scene::Library,
     events: scene::Events,
     background: bool,
@@ -144,7 +151,7 @@ struct App {
     hover: Option<Action>,
     testing: bool,
     held: [bool; 256],
-    redo: Vec<(studio::Studio, [u8; 640])>,
+    redo: Vec<(studio::Studio, [u8; 640], usize)>,
     selected: [bool; 256],
     pixels: [u8; 640],
     slots: Vec<profiles::Summary>,
@@ -155,14 +162,15 @@ struct App {
     job: Option<(Instant, Receiver<Result<device::Reply, String>>)>,
     drawing: Option<bool>,
     point: (i32, i32),
-    undo: Vec<(studio::Studio, [u8; 640])>,
-    custom: [u32; 16],
+    undo: Vec<(studio::Studio, [u8; 640], usize)>,
+    picker: Option<picker::Picker>,
+    recent: Vec<u32>,
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
-        gradient_stop:1,scenes:false,panel:0,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
+        gradient_stop:1,scenes:false,panel:0,slot:0,mixer:false,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
         gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tracks:false,dynamics:false,group:0,node:0,motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
@@ -175,7 +183,7 @@ thread_local! {
         drawing: None,
         point:(0,0),
         undo:Vec::new(),
-        custom: [0; 16],
+        picker:None,recent:Vec::new(),
     }) };
 }
 fn bgr(c: u32) -> u32 {
@@ -279,6 +287,10 @@ impl Paint {
 }
 mod effects;
 mod gallery;
+mod mixer;
+mod picker;
+use mixer::Mix;
+use picker::Pick;
 mod hall;
 mod tracks;
 use effects::*;
@@ -402,7 +414,7 @@ impl App {
         self.brush.mode = 3;
         self.brush.preset = 1;
         self.brush.paint(&mut self.studio.layers[0], &self.selected);
-        self.saved = self.studio;
+        self.saved = self.studio.clone();
     }
     fn dirty_design(&self) -> bool {
         self.saved != self.studio || self.saved_pixels != self.pixels
@@ -463,7 +475,22 @@ impl App {
             "Actuation",
             "Onboard profiles",
         ][self.tab];
-        p.label((36, 76, 250, 42), title, 24, INK, false);
+        if self.tab == 0 && self.scenes && self.gallery.is_none() {
+            self.button(
+                p,
+                (36, 80, 224, 37),
+                &format!(
+                    "Effect layers     {} / {}     {}",
+                    self.slot + 1,
+                    self.studio.count(),
+                    if self.mixer { "▴" } else { "▾" }
+                ),
+                Action::Mix(Mix::Toggle),
+                self.mixer,
+            );
+        } else {
+            p.label((36, 76, 250, 42), title, 24, INK, false);
+        }
         if self.tab != 3 && self.gauge.is_none() {
             if dirty {
                 p.label((282, 82, 160, 32), "Unsaved changes", 14, 0xe6bf88, false)
@@ -489,6 +516,12 @@ impl App {
         }
         p.fill((36, 691, 1008, 1), 0x2a2d37, 0);
         let hint=match self.hover {
+            _ if self.picker.is_some()=>Some("Preview only. Enter uses the colour. Esc cancels. Click Original to reset.".into()),
+            Some(Action::Recall)=>Some("Click to select these keys on the layout.".into()),
+            Some(Action::Mix(Mix::Toggle))=>Some("Stack up to four scenes. Higher layers draw over lower layers.".into()),
+            Some(Action::Mix(Mix::Show(_)))=>Some("Hide or show this entire effect layer.".into()),
+            Some(Action::Mix(Mix::Pick(_)))=>Some("Choose a layer to edit. Key counts show the base mask.".into()),
+            Some(Action::Mix(Mix::Select))=>Some("Select the keys assigned to this layer’s base effect.".into()),
             Some(Action::Background)=>Some("Opt in to Apex Pro presses outside this window during USB playback. No text or input history is saved.".into()),
             Some(Action::React(_))=>Some("Fade lights one key, Line follows its row, Ripple spreads outward and Flash lights the whole area.".into()),
             Some(Action::Undo)=>Some("Undo the last display edit    Ctrl+Z".into()),
@@ -652,7 +685,7 @@ impl App {
         p.fill((52, 178, 976, 234), 0x101117, 22);
         p.fill((839, 183, 111, 31), 0x07080b, 10);
         p.label((839, 183, 111, 31), "A P E X   P R O", 12, 0xb7bacb, true);
-        let mut preview = self.studio;
+        let mut preview = self.studio.clone();
         let mut brush = self.brush;
         match self.hover {
             Some(Action::Color(c)) => brush.stops[self.stop] = c,
@@ -673,14 +706,15 @@ impl App {
         ) {
             brush.paint(&mut preview.layers[self.layer], &self.selected)
         }
+        self.preview_colour(&mut preview);
         let frame = if let Some((idle, page, start)) = self.gallery {
             let id = match self.hover {
                 Some(Action::Choose(i)) => i,
                 _ => {
                     let current = if idle {
-                        self.studio.scene.idle
+                        self.studio.slot(self.slot).idle
                     } else {
-                        self.studio.scene.base
+                        self.studio.slot(self.slot).base
                     };
                     if current as usize / 9 == page {
                         current
@@ -693,7 +727,14 @@ impl App {
         } else {
             self.frame(&preview)
         };
-        let vivid = self.gallery.is_some() || self.glow;
+        let vivid = self.gallery.is_some() || self.glow || self.picker.is_some();
+        let inspect = match self.hover {
+            Some(Action::Recall) => Some(self.scope()),
+            Some(Action::Mix(Mix::Pick(i))) if i < self.studio.count() => {
+                Some(self.studio.slot(i).mask[0])
+            }
+            _ => None,
+        };
         let all = count == keys.len();
         for k in keys {
             let x = 80 + k.x * 10;
@@ -701,8 +742,14 @@ impl App {
             let w = k.width * 10 - 4;
             let h = k.height * 37 - 5;
             let a = (x, y, w, h);
-            let c = frame[k.id];
-            let sel = self.selected[k.id] && !all;
+            let c = if inspect.as_ref().is_some_and(|m| !m[k.id]) {
+                0x14141d
+            } else {
+                frame[k.id]
+            };
+            let sel = inspect
+                .as_ref()
+                .map_or(self.selected[k.id] && !all, |m| m[k.id]);
             let surface = if vivid {
                 c
             } else {
@@ -753,8 +800,16 @@ impl App {
                 p.fill(rect, MINT, 0)
             }
         }
+        if self.picker.is_some() {
+            self.colour_view(p);
+            return;
+        }
         if self.gallery.is_some() {
             self.gallery_view(p);
+            return;
+        }
+        if self.scenes && self.mixer {
+            self.mixer_view(p);
             return;
         }
         if self.scenes {
@@ -1233,6 +1288,17 @@ impl App {
         }
         if let Some(g) = &self.gauge {
             g.render(p, self.held[g.id]);
+            self.button(
+                p,
+                (762, 454, 262, 42),
+                if g.span.is_some() {
+                    "Recheck full press"
+                } else {
+                    "Set full press"
+                },
+                Action::CaptureBottom,
+                g.ready(),
+            );
             self.button(p, (54, 603, 168, 45), "Stop monitor", Action::Test, true);
             return;
         }
@@ -1374,12 +1440,15 @@ impl App {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.undo.push((self.studio, self.pixels));
+        self.undo
+            .push((self.studio.clone(), self.pixels, self.slot));
     }
     fn undo(&mut self) {
-        if let Some((colors, pixels)) = self.undo.pop() {
-            self.redo.push((self.studio, self.pixels));
+        if let Some((colors, pixels, slot)) = self.undo.pop() {
+            self.redo
+                .push((self.studio.clone(), self.pixels, self.slot));
             self.studio = colors;
+            self.slot = slot.min(self.studio.count() - 1);
             self.pixels = pixels;
             self.status = "Display edit undone.".into();
         }
@@ -1477,7 +1546,12 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
-        if self.gauge.is_some() && !matches!(a, Action::Test | Action::Tab(_)) {
+        if self.picker.is_some() && !matches!(a, Action::Pick(_)) {
+            return;
+        }
+        if self.gauge.is_some()
+            && !matches!(a, Action::Test | Action::Tab(_) | Action::CaptureBottom)
+        {
             return;
         }
         if self.gallery.is_some()
@@ -1600,9 +1674,12 @@ impl App {
             },
             Action::KeyUndo => self.keys.undo(),
             Action::Key(id) => {
-                if self.scenes && (self.panel == 1 || self.studio.scene.base == 7) {
+                if self.scenes
+                    && (self.mixer || self.panel == 1 || self.studio.slot(self.slot).base == 7)
+                {
                     self.play(h);
-                    self.events.hit(self.time(), id);
+                    self.events
+                        .event(self.time(), id, self.studio.slot(self.slot).edge == 1);
                 }
                 if unsafe { GetKeyState(17) } < 0 {
                     self.selected[id] = !self.selected[id]
@@ -1625,10 +1702,12 @@ impl App {
                     }
                 }
             }
+            Action::Mix(op) => self.mix_action(h, op),
             Action::Scenes(v) => {
+                self.mixer = false;
                 self.tracks = false;
                 self.scenes = v;
-                if !v && self.studio.scene.base != 0 {
+                if !v && self.studio.slot(self.slot).base != 0 {
                     self.status="A scene covers painted keys. Choose Painted layers in Base to see the underlying design.".into();
                 }
                 self.focus = None;
@@ -1650,9 +1729,9 @@ impl App {
                     return;
                 }
                 let id = if idle {
-                    self.studio.scene.idle
+                    self.studio.slot(self.slot).idle
                 } else {
-                    self.studio.scene.base
+                    self.studio.slot(self.slot).base
                 };
                 self.gallery = Some((idle, id as usize / 9, Instant::now()));
                 self.focus = None;
@@ -1671,7 +1750,7 @@ impl App {
                 if let Some((idle, ..)) = self.gallery {
                     self.close_gallery(h);
                     self.checkpoint();
-                    let a = &mut self.studio.scene;
+                    let a = self.studio.slot_mut(self.slot);
                     if idle {
                         a.idle = id;
                     } else {
@@ -1711,16 +1790,26 @@ impl App {
                     return;
                 }
                 self.checkpoint();
-                self.studio.scene.mask[if self.panel == 3 { 0 } else { self.panel }] =
-                    if all { [true; 256] } else { self.selected };
+                let m = if all { [true; 256] } else { self.selected };
+                let a = self.studio.slot_mut(self.slot);
+                match self.panel {
+                    4 => a.triggers = m,
+                    1 | 2 => a.mask[self.panel] = m,
+                    _ => a.mask[0] = m,
+                }
             }
+            Action::Edge(edge) => {
+                self.checkpoint();
+                self.studio.slot_mut(self.slot).edge = edge;
+            }
+            Action::Recall => self.selected = self.scope(),
             Action::Point(i) => {
                 self.gradient_stop = i;
             }
             Action::Shape(i) => {
                 self.checkpoint();
-                self.studio.scene.shape = i;
-                self.studio.scene.base = 8;
+                self.studio.slot_mut(self.slot).shape = i;
+                self.studio.slot_mut(self.slot).base = 8;
                 self.play(h);
             }
             Action::SetOrigin => {
@@ -1731,17 +1820,17 @@ impl App {
                     return;
                 }
                 self.checkpoint();
-                self.studio.scene.origin = k.id as u8;
-                self.studio.scene.base = 8;
+                self.studio.slot_mut(self.slot).origin = k.id as u8;
+                self.studio.slot_mut(self.slot).base = 8;
                 self.play(h);
             }
             Action::Flip => {
                 self.checkpoint();
-                self.studio.scene.reverse ^= true;
+                self.studio.slot_mut(self.slot).reverse ^= true;
             }
             Action::Knob(i, d) => {
                 self.checkpoint();
-                let a = &mut self.studio.scene;
+                let a = self.studio.slot_mut(self.slot);
                 let j = self.gradient_stop;
                 if i == 7 {
                     if j > 0 && j < 4 {
@@ -1765,7 +1854,7 @@ impl App {
                 *v = v.saturating_add_signed(d * step).clamp(min, max);
             }
             Action::IdleTest => {
-                if self.studio.scene.idle == 0 {
+                if self.studio.slot(self.slot).idle == 0 {
                     self.status = "Choose an idle scene first.".into();
                     return;
                 }
@@ -1790,7 +1879,7 @@ impl App {
             }
             Action::Style(field, value) => {
                 self.checkpoint();
-                let a = &mut self.studio.scene;
+                let a = self.studio.slot_mut(self.slot);
                 match field {
                     0 => a.colour_mode = value,
                     1 => a.direction = value,
@@ -1803,7 +1892,7 @@ impl App {
             }
             Action::React(i) => {
                 self.checkpoint();
-                self.studio.scene.kind = i;
+                self.studio.slot_mut(self.slot).kind = i;
                 self.events.hits.clear();
                 if i != 0 {
                     self.action(h, Action::TryHit)
@@ -1812,34 +1901,33 @@ impl App {
             Action::Tint(c) => {
                 self.checkpoint();
                 if self.panel == 3 {
-                    self.studio.scene.stops[self.gradient_stop] = c;
+                    self.studio.slot_mut(self.slot).stops[self.gradient_stop] = c;
                     self.activate_gradient();
                     self.play(h);
                     return;
                 }
                 if self.dynamics && self.panel == 1 {
-                    self.studio.scene.end_tint = c;
-                    self.studio.scene.colour_mode = 1;
+                    self.studio.slot_mut(self.slot).end_tint = c;
+                    self.studio.slot_mut(self.slot).colour_mode = 1;
                 } else {
-                    self.studio.scene.tint = c;
+                    self.studio.slot_mut(self.slot).tint = c;
                 }
                 self.action(h, Action::TryHit);
             }
             Action::TryHit => {
-                if self.studio.scene.kind == 0 && self.studio.scene.base != 7 {
+                if self.studio.slot(self.slot).kind == 0 && self.studio.slot(self.slot).base != 7 {
                     self.status =
                         "Choose Fade, Line, Ripple or Flash under Reactive to test a press.".into();
                 }
                 self.play(h);
-                let id = if self.selected[10] {
-                    10
-                } else {
-                    layout()
-                        .into_iter()
-                        .find(|k| self.selected[k.id])
-                        .map_or(10, |k| k.id)
-                };
-                self.events.hit(self.time(), id);
+                let mask = &self.studio.slot(self.slot).triggers;
+                let id = layout()
+                    .into_iter()
+                    .filter(|k| mask[k.id])
+                    .min_by_key(|k| (!self.selected[k.id], k.id != 10))
+                    .map_or(10, |k| k.id);
+                self.events
+                    .event(self.time(), id, self.studio.slot(self.slot).edge == 1);
             }
             Action::Motion => {
                 self.motion = !self.motion;
@@ -1928,6 +2016,11 @@ impl App {
 
                 self.selected = frame.map(|v| v == c);
             }
+            Action::CaptureBottom => {
+                if let Some(g) = self.gauge.as_mut() {
+                    g.capture();
+                }
+            }
             Action::Hall => {
                 if self.job.is_some() || self.pending_preview || self.testing {
                     self.status = "Finish the current operation before monitoring.".into();
@@ -1967,9 +2060,11 @@ impl App {
             }
             Action::Undo => self.undo(),
             Action::Redo => {
-                if let Some((studio, pixels)) = self.redo.pop() {
-                    self.undo.push((self.studio, self.pixels));
+                if let Some((studio, pixels, slot)) = self.redo.pop() {
+                    self.undo
+                        .push((self.studio.clone(), self.pixels, self.slot));
                     self.studio = studio;
+                    self.slot = slot.min(self.studio.count() - 1);
                     self.pixels = pixels;
                     self.status = "Preview edit redone.".into()
                 }
@@ -2034,9 +2129,8 @@ impl App {
             Action::Bitmap => unsafe {
                 PostMessageW(h, WM_APP + 2, 0, 0);
             },
-            Action::Custom => unsafe {
-                PostMessageW(h, WM_APP, 0, 0);
-            },
+            Action::Custom => self.begin_colour(),
+            Action::Pick(op) => self.choose_colour(h, op),
             Action::Clear => self.pixels.fill(0),
             Action::Invert => self.pixels.iter_mut().for_each(|v| *v = !*v),
             Action::Slots => self.submit(h, Request::Slots),
@@ -2215,8 +2309,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_TIMER if wp == 2 => APP.with_borrow_mut(|s| {
             let time = s.time();
-            let lifetime =
-                (s.studio.scene.duration as u64 * 100 * s.studio.scene.repeat as u64).max(1500);
+            let lifetime = s.studio.lifetime();
             s.events
                 .hits
                 .retain(|e| time.saturating_sub(e.at) < lifetime);
@@ -2249,46 +2342,27 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     "Device change detected. Reload the snapshot and check the active slot.".into();
             }
         }),
-        WM_APP => {
-            let mut colors = APP.with_borrow(|s| s.custom);
-            let mut cc = CHOOSECOLORW {
-                lStructSize: size_of::<CHOOSECOLORW>() as u32,
-                hwndOwner: h,
-                lpCustColors: colors.as_mut_ptr(),
-                Flags: CC_FULLOPEN | CC_RGBINIT,
-                rgbResult: APP.with_borrow(|s| {
-                    bgr(if s.tracks && s.scenes {
-                        s.track_data()
-                            .map_or(0, |(_, _, e)| e.stops[s.node.min(e.len as usize - 1)].1)
-                    } else if s.scenes {
-                        if s.panel == 3 {
-                            s.studio.scene.stops[s.gradient_stop]
-                        } else if s.dynamics && s.panel == 1 {
-                            s.studio.scene.end_tint
-                        } else {
-                            s.studio.scene.tint
-                        }
-                    } else {
-                        s.brush.stops[s.stop]
-                    })
-                }),
-                ..Default::default()
-            };
-            if ChooseColorW(&mut cc) != 0 {
-                APP.with_borrow_mut(|s| {
-                    s.custom = colors;
-                    s.action(
-                        h,
-                        if s.tracks && s.scenes {
-                            Action::Adjust(5, bgr(cc.rgbResult) as i32)
-                        } else if s.scenes {
-                            Action::Tint(bgr(cc.rgbResult))
-                        } else {
-                            Action::Color(bgr(cc.rgbResult))
-                        },
-                    )
-                })
+        WM_CHAR if APP.with_borrow(|s| s.picker.is_some()) => APP.with_borrow_mut(|s| {
+            if let Some(c) = char::from_u32(wp as u32) {
+                s.picker.as_mut().unwrap().input(c);
             }
+        }),
+        WM_KEYDOWN if APP.with_borrow(|s| s.picker.is_some()) => {
+            let pasted = if wp == 86 && GetKeyState(17) < 0 {
+                picker::pasted_hex(h)
+            } else {
+                None
+            };
+            APP.with_borrow_mut(|s| match wp {
+                13 => s.choose_colour(h, Pick::Accept),
+                27 => s.choose_colour(h, Pick::Cancel),
+                65 if GetKeyState(17) < 0 => s.choose_colour(h, Pick::Hex),
+                _ => {
+                    if let Some(c) = pasted {
+                        s.choose_colour(h, Pick::Recent(c));
+                    }
+                }
+            })
         }
         0x02a3 => APP.with_borrow_mut(|s| s.hover = None),
         WM_KILLFOCUS => APP.with_borrow_mut(|s| {
@@ -2344,9 +2418,10 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
             if APP.with_borrow(|s| {
                 s.tab == 0
+                    && s.picker.is_none()
                     && s.gallery.is_none()
                     && s.playing.is_some()
-                    && s.studio.scene.animated()
+                    && s.studio.scenes_active()
                     && !(s.focus.is_some() && matches!(wp, 13 | 32) || wp == 9)
             }) =>
         {
@@ -2429,6 +2504,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 && (wp & 1 == 0
                     || APP.with_borrow(|s| {
                         !s.scrub
+                            && s.picker.as_ref().is_none_or(|a| a.drag.is_none())
                             && s.sliding.is_none()
                             && s.drag.is_none()
                             && s.level.is_none()
@@ -2478,6 +2554,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         .find(|(area, _)| inside(*area, x, y))
                         .map(|(_, a)| *a)
                     {
+                        Some(Action::Pick(op)) => {
+                            s.choose_colour(h, op);
+                            if s.picker.is_none() {
+                                return;
+                            }
+                        }
                         Some(Action::SlideStop) => {
                             if s.tracks {
                                 s.select_stop(x);
@@ -2507,7 +2589,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         None => (),
                     }
                 }
-                if s.sliding.is_some() {
+                if let Some(a) = &mut s.picker {
+                    a.slide(x, y);
+                } else if s.sliding.is_some() {
                     if s.tracks {
                         s.slide_stop(x);
                     } else {
@@ -2546,6 +2630,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             if msg == WM_LBUTTONDOWN
                 && APP.with_borrow(|s| {
                     s.scrub
+                        || s.picker.as_ref().is_some_and(|a| a.drag.is_some())
                         || s.sliding.is_some()
                         || s.drag.is_some()
                         || s.level.is_some()
@@ -2561,6 +2646,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             APP.with_borrow_mut(|s| {
                 s.drawing = None;
                 s.sliding = None;
+                if let Some(a) = &mut s.picker {
+                    a.drag = None;
+                }
                 s.scrub = false;
                 s.tracking = false;
                 s.level = None;
@@ -2570,6 +2658,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_CAPTURECHANGED => APP.with_borrow_mut(|s| {
             s.drawing = None;
             s.sliding = None;
+            if let Some(a) = &mut s.picker {
+                a.drag = None;
+            }
             s.scrub = false;
             s.tracking = false;
             s.level = None;
@@ -2783,7 +2874,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                     "Actuation draft saved locally.".into()
                 }
                 Ok(()) => {
-                    s.saved = s.studio;
+                    s.saved = s.studio.clone();
                     s.saved_pixels = s.pixels;
                     "Lighting and OLED design saved locally.".into()
                 }
@@ -2792,7 +2883,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
         } else {
             use std::io::Read;
             let mut bytes = Vec::new();
-            match std::fs::File::open(path).and_then(|f| f.take(8193).read_to_end(&mut bytes)) {
+            match std::fs::File::open(path).and_then(|f| f.take(16385).read_to_end(&mut bytes)) {
                 Ok(_) if keys => match actuation::Draft::decode(&bytes) {
                     Some(draft) => {
                         s.saved_keys = draft.clone();
@@ -2802,7 +2893,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                     None => "Invalid actuation draft.".into(),
                 },
                 Ok(_) => match studio::Studio::decode(&bytes) {
-                    Some((c, _)) if !c.scene.compatible(&s.library) => {
+                    Some((c, _)) if !c.compatible(&s.library) => {
                         "Missing or changed Scenes.apexrgb library. Design unchanged.".into()
                     }
                     Some((c, p)) => {
@@ -2810,9 +2901,11 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                         s.panel = 0;
                         s.tracks = false;
                         s.group = 0;
-                        s.scenes = c.scene.animated();
+                        s.scenes = c.count() > 1 || c.scene.animated();
                         s.checkpoint();
-                        s.saved = c;
+                        s.slot = 0;
+                        s.mixer = c.count() > 1;
+                        s.saved = c.clone();
                         s.saved_pixels = p;
                         s.studio = c;
                         s.pause(h);
@@ -3329,9 +3422,55 @@ fn sample_track(s: &mut App) {
     s.studio.scene.library = s.library.id;
 }
 #[test]
+fn mixer_selection_history_and_picker() {
+    APP.with_borrow_mut(|s| {
+        let h = null_mut();
+        s.scenes = true;
+        s.mixer = true;
+        s.playing = Some(Instant::now());
+        s.action(h, Action::Group(1));
+        s.mix_action(h, Mix::New);
+        assert_eq!(s.slot, 1);
+        assert_eq!(s.studio.slot(1).mask[0], s.selected);
+        s.mix_action(h, Mix::Copy);
+        s.mix_action(h, Mix::Move(-1));
+        s.mix_action(h, Mix::Remove);
+        s.undo();
+        assert_eq!((s.slot, s.studio.count()), (1, 3));
+        s.action(h, Action::Redo);
+        assert_eq!(s.studio.count(), 2);
+        s.panel = 4;
+        s.action(h, Action::Scope(false));
+        s.action(h, Action::Edge(1));
+        assert_eq!(s.studio.slot(1).triggers, s.selected);
+        s.trigger(4, true);
+        s.trigger(4, true);
+        s.trigger(4, false);
+        assert_eq!(s.events.hits.len(), 2);
+        s.mixer = false;
+        s.scenes = false;
+        s.brush.mode = 0;
+        let old = s.studio.clone();
+        s.begin_colour();
+        s.choose_colour(h, Pick::Recent(0xff646e));
+        let mut copy = s.studio.clone();
+        s.preview_colour(&mut copy);
+        assert_eq!(copy.layers[0][4], 0xff646e);
+        s.choose_colour(h, Pick::Cancel);
+        assert_eq!(s.studio, old);
+        s.begin_colour();
+        s.choose_colour(h, Pick::Recent(0xff646e));
+        s.choose_colour(h, Pick::Accept);
+        assert_eq!(s.studio, copy);
+        s.undo();
+        assert_eq!(s.studio, old);
+        assert!(s.job.is_none());
+    })
+}
+#[test]
 fn preview_and_edit_are_local() {
     APP.with_borrow_mut(|s| {
-        let before = s.studio;
+        let before = s.studio.clone();
         assert_ne!(s.audition(2, false, 0), s.audition(2, false, 1000));
         assert_eq!(before, s.studio);
         sample_track(s);
@@ -3377,7 +3516,7 @@ fn render_review() {
         let old = SelectObject(dc, bmp);
         APP.with_borrow_mut(|s| {
             s.welcome();
-            let mut example = s.studio;
+            let mut example = s.studio.clone();
             example.scene.base = 2;
             example.scene.kind = 3;
             example.scene.tint = 0xffbdec;
@@ -3395,9 +3534,9 @@ fn render_review() {
             let previous = SelectObject(big, large);
             s.status = "Offline design   ·   Example layout".into();
             let frames = if std::env::var_os("APEX_ANIMATION").is_some() {
-                77
+                80
             } else {
-                17
+                20
             };
             for i in 0..frames {
                 s.tab = i % 4;
@@ -3438,31 +3577,91 @@ fn render_review() {
                     s.testing = true;
                     s.gauge = Some(hall::Gauge::example());
                     s.held.fill(false);
+                    s.held[4] = true;
                     s.status = "Simulated Hall signal   /   Example only".into();
                 }
-                if i >= 17 {
+                if i == 17 {
+                    s.held.fill(false);
+                    s.tab = 0;
+                    s.scenes = true;
+                    s.mixer = true;
                     s.gauge = None;
-                    s.dynamics = false;
-                    s.tracks = false;
-                    s.glow = true;
-                    s.panel = 1;
-                    s.dynamics = true;
+                    s.testing = false;
                     s.studio = studio::INITIAL;
                     s.studio.scene.base = 2;
                     s.studio.scene.kind = 3;
-                    s.studio.scene.colour_mode = 1;
-                    s.studio.scene.end_tint = 0xff5796;
-                    s.studio.scene.blend = 2;
-                    s.studio.scene.duration = 10;
-                    s.studio.scene.radius = 16;
-                    s.elapsed = (i - 17) as u64 * 100;
+                    s.studio.scene.idle = 1;
+                    s.studio.scene.triggers =
+                        std::array::from_fn(|id| matches!(id, 4 | 7 | 22 | 26));
+                    s.studio.scene.edge = 2;
+                    s.studio.scene.tint = 0x9a8aff;
+                    s.studio.scene.strength = 55;
+                    s.studio.append(scene::Scene {
+                        base: 3,
+                        speed: 150,
+                        reverse: true,
+                        mask: [std::array::from_fn(|id| (83..=99).contains(&id)); 3],
+                        ..scene::DEFAULT
+                    });
+                    s.studio.append(scene::Scene {
+                        base: 5,
+                        kind: 1,
+                        mask: [std::array::from_fn(|id| matches!(id, 4 | 7 | 22 | 26)); 3],
+                        ..scene::DEFAULT
+                    });
+                    s.slot = 1;
+                    s.studio.amount[1] = 85;
+                    s.glow = true;
+                    s.status = "Example layers   /   Local preview".into();
+                    std::fs::write("target/Three-Zones.apexdesign", s.studio.encode(&[0; 640]))
+                        .unwrap();
+                }
+                if i == 18 {
+                    s.tab = 0;
+                    s.mixer = false;
+                    s.panel = 4;
+                    s.slot = 0;
+                    s.studio.scene.triggers = s.selected;
+                    s.studio.scene.edge = 2;
+                    s.hover = Some(Action::Recall);
+                }
+                if i == 19 {
+                    s.tab = 0;
+                    s.scenes = false;
+                    s.motion = false;
+                    s.hover = None;
+                    s.brush.mode = 0;
+                    s.stop = 0;
+                    s.studio = studio::INITIAL;
+                    s.begin_colour();
+                    s.choose_colour(null_mut(), Pick::Recent(0xff646e));
+                }
+                if i >= 20 {
+                    s.picker = None;
+                    s.hover = None;
+                    s.slot = 1;
+                    s.mixer = true;
+                    s.glow = true;
+                    s.dynamics = false;
+                    s.tracks = false;
+                    s.panel = 0;
+                    s.studio = studio::Studio::decode(
+                        &std::fs::read("target/Three-Zones.apexdesign").unwrap(),
+                    )
+                    .unwrap()
+                    .0;
+                    s.elapsed = (i - 20) as u64 * 100;
                     s.events = scene::Events::default();
-                    for (at, id) in [(500, 10), (2500, 26), (4500, 15)] {
+                    for (at, id) in [(500, 26), (2500, 4), (4500, 7)] {
                         if at <= s.elapsed {
                             s.events.hit(at, id);
                         }
+                        if at + 400 <= s.elapsed {
+                            s.events.event(at + 400, id, true);
+                        }
                     }
                     s.playing = Some(Instant::now());
+                    s.status = "Three zones   /   Simulated key presses".into();
                 }
                 if i == 7 {
                     s.status = "Example profiles".into();

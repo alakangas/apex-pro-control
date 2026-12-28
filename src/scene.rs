@@ -259,6 +259,8 @@ pub struct Scene {
     pub speed: u8,
     pub scale: u8,
     pub reverse: bool,
+    pub triggers: [bool; 256],
+    pub edge: u8,
     pub kind: u8,
     pub tint: u32,
     pub end_tint: u32,
@@ -286,6 +288,8 @@ pub const DEFAULT: Scene = Scene {
     speed: 100,
     scale: 100,
     reverse: false,
+    triggers: [true; 256],
+    edge: 0,
     kind: 0,
     tint: 0xffffff,
     end_tint: 0x8562ff,
@@ -317,6 +321,7 @@ pub const BUILTINS: [&str; 9] = [
 ];
 #[derive(Clone, Copy, Debug)]
 pub struct Hit {
+    release: bool,
     pub at: u64,
     pub id: usize,
 }
@@ -328,6 +333,9 @@ pub struct Events {
 }
 impl Events {
     pub fn hit(&mut self, at: u64, id: usize) {
+        self.event(at, id, false);
+    }
+    pub fn event(&mut self, at: u64, id: usize, release: bool) {
         if id >= 256 {
             return;
         }
@@ -337,7 +345,7 @@ impl Events {
         if self.hits.len() >= 64 {
             self.hits.remove(0);
         }
-        self.hits.push(Hit { at, id });
+        self.hits.push(Hit { at, id, release });
     }
 }
 impl Scene {
@@ -593,10 +601,14 @@ impl Scene {
             if e.id >= 256 {
                 continue;
             }
-            if activity && age < 1500 && self.mask[0][e.id] {
+            if activity && !e.release && age < 1500 && self.mask[0][e.id] {
                 frame[e.id] = mix(frame[e.id], 0xff642f, 1. - age as f32 / 1500.);
             }
-            if self.kind == 0 || age >= duration * self.repeat as u64 {
+            if !self.triggers[e.id]
+                || (self.edge < 2 && e.release != (self.edge == 1))
+                || self.kind == 0
+                || age >= duration * self.repeat as u64
+            {
                 continue;
             }
             let Some(origin) = keys.iter().find(|k| k.id == e.id) else {

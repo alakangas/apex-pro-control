@@ -9,11 +9,17 @@ impl App {
         }
     }
     pub(super) fn audition(&self, id: u8, idle: bool, ms: u64) -> Colors {
-        let mut copy = self.studio;
-        copy.scene.base = if idle && id == 0 { copy.scene.base } else { id };
-        copy.scene.mask[0] = copy.scene.mask[if idle { 2 } else { 0 }];
-        copy.scene.kind = 0;
-        copy.scene.idle = 0;
+        let mut copy = self.studio.clone();
+        copy.enabled[self.slot] = true;
+        let a = copy.slot_mut(self.slot);
+        if !idle || id != 0 {
+            a.base = id;
+            if idle {
+                a.mask[0] = a.mask[2];
+            }
+        }
+        a.kind = 0;
+        a.idle = 0;
         let mut events = scene::Events::default();
         for (i, key) in [26, 4, 22, 7, 44, 40, 82, 80].iter().enumerate() {
             let age = (ms + i as u64 * 260) % 2100;
@@ -45,6 +51,10 @@ impl App {
             self.button(p, (141, 521, 80, 36), "Next", Action::Browse(1), false);
         }
         self.button(p, (49, 572, 172, 40), "Cancel", Action::CancelBrowse, false);
+        let mask = self.studio.slot(self.slot).mask[if idle { 2 } else { 0 }];
+        let mut keys = layout();
+        keys.retain(|k| mask[k.id]);
+        keys.sort_by_key(|k| k.x * 2 + k.width);
         for i in 0..9 {
             let id = page * 9 + i;
             if id >= count {
@@ -55,9 +65,9 @@ impl App {
             let y = 430 + (i / 3) as i32 * 68;
             let a = (x, y, 260, 61);
             let current = if idle {
-                self.studio.scene.idle
+                self.studio.slot(self.slot).idle
             } else {
-                self.studio.scene.base
+                self.studio.slot(self.slot).base
             };
             let hot = self.hover == Some(Action::Choose(id));
             p.fill(a, if hot { 0x413660 } else { PANEL }, 15);
@@ -77,13 +87,9 @@ impl App {
                 p.icon((x + 222, y + 4, 28, 26), "\u{e73e}", 15, MINT);
             }
             let frame = self.audition(id, idle, ms);
-            for (j, key) in [
-                57, 4, 22, 7, 9, 10, 11, 13, 14, 15, 51, 52, 50, 40, 76, 77, 78, 92, 93, 94, 87,
-            ]
-            .iter()
-            .enumerate()
-            {
-                p.fill((x + 14 + j as i32 * 11, y + 36, 10, 13), frame[*key], 3);
+            for j in 0..21 {
+                let c = keys.get(j * keys.len() / 21).map_or(0, |k| frame[k.id]);
+                p.fill((x + 14 + j as i32 * 11, y + 36, 10, 13), c, 3);
             }
             self.controls.push((a, Action::Choose(id)));
         }

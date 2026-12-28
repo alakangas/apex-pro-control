@@ -54,8 +54,15 @@ impl App {
         }
     }
     pub(super) fn trigger(&mut self, id: usize, down: bool) {
-        if down && !self.held[id] {
-            self.events.hit(self.time(), id);
+        if down != self.held[id]
+            && (down
+                || (0..self.studio.count()).any(|i| {
+                    self.studio.enabled[i]
+                        && self.studio.slot(i).edge != 0
+                        && self.studio.slot(i).triggers[id]
+                }))
+        {
+            self.events.event(self.time(), id, !down);
         }
         self.held[id] = down;
     }
@@ -164,7 +171,7 @@ impl App {
         name
     }
     fn knob(&mut self, p: &Paint, x: i32, y: i32, i: usize) {
-        let a = self.studio.scene;
+        let a = *self.studio.slot(self.slot);
         let (title, value) = match i {
             0 => ("Speed", format!("{}%", a.speed)),
             1 => ("Scale", format!("{}%", a.scale)),
@@ -182,13 +189,21 @@ impl App {
         p.label((x + 122, y, 80, 32), &value, 14, INK, true);
         self.button(p, (x + 204, y, 32, 32), "+", Action::Knob(i, 1), false);
     }
+    pub(super) fn scope(&self) -> [bool; 256] {
+        let a = self.studio.slot(self.slot);
+        match self.panel {
+            4 => a.triggers,
+            1 | 2 => a.mask[self.panel],
+            _ => a.mask[0],
+        }
+    }
     pub(super) fn scene_editor(&mut self, p: &Paint) {
         if self.tracks && self.track_data().is_some() {
             self.track_editor(p);
             return;
         }
         self.tracks = false;
-        let a = self.studio.scene;
+        let a = *self.studio.slot(self.slot);
         for rect in [
             (36, 430, 200, 197),
             (248, 430, 536, 197),
@@ -196,27 +211,73 @@ impl App {
         ] {
             p.fill(rect, PANEL, 22)
         }
-        for (i, name) in ["Base", "Reactive", "Idle", "Gradient"].iter().enumerate() {
+        for (i, name) in ["Base", "Reactive", "Idle", "Gradient", "Triggers"]
+            .iter()
+            .enumerate()
+        {
             self.button(
                 p,
-                (50, 440 + i as i32 * 35, 172, 32),
+                (50, 435 + i as i32 * 31, 172, 30),
                 name,
                 Action::Panel(i),
                 self.panel == i,
             );
         }
-        let count = layout()
-            .iter()
-            .filter(|k| a.mask[if self.panel == 3 { 0 } else { self.panel }][k.id])
-            .count();
-        p.label(
-            (50, 579, 172, 34),
-            &format!("{count} affected keys"),
-            14,
-            DIM,
-            true,
+        let mask = self.scope();
+        let count = layout().iter().filter(|k| mask[k.id]).count();
+        let suffix = if self.panel == 4 {
+            "triggers"
+        } else {
+            "affected keys"
+        };
+        self.button(
+            p,
+            (50, 593, 172, 28),
+            &format!("{count} {suffix}"),
+            Action::Recall,
+            false,
         );
-        if self.panel == 3 {
+        if self.panel == 4 {
+            p.label(
+                (266, 440, 488, 33),
+                "Start this layer’s reaction on",
+                17,
+                INK,
+                false,
+            );
+            for (i, name) in ["Press", "Release", "Both"].iter().enumerate() {
+                self.button(
+                    p,
+                    (264 + i as i32 * 170, 481, 162, 36),
+                    name,
+                    Action::Edge(i as u8),
+                    a.edge == i as u8,
+                );
+            }
+            p.label(
+                (265, 533, 500, 28),
+                "Triggers choose which switches start an effect.",
+                16,
+                DIM,
+                false,
+            );
+            p.label(
+                (265, 562, 500, 28),
+                "Reactive chooses which LEDs respond.",
+                16,
+                DIM,
+                false,
+            );
+            if a.kind == 0 {
+                p.label(
+                    (265, 589, 500, 27),
+                    "Choose an effect under Reactive to enable triggers.",
+                    14,
+                    0xffcf78,
+                    false,
+                );
+            }
+        } else if self.panel == 3 {
             for (i, name) in ["Across", "Down", "Radial", "Slant", "Spin", "Mirror"]
                 .iter()
                 .enumerate()
@@ -344,14 +405,22 @@ impl App {
         self.button(
             p,
             (810, 445, 220, 36),
-            "Use selected keys",
+            if self.panel == 4 {
+                "Trigger from selection"
+            } else {
+                "Use selected keys"
+            },
             Action::Scope(false),
             false,
         );
         self.button(
             p,
             (810, 489, 220, 36),
-            "Use entire keyboard",
+            if self.panel == 4 {
+                "Trigger from any key"
+            } else {
+                "Use entire keyboard"
+            },
             Action::Scope(true),
             false,
         );
@@ -394,7 +463,11 @@ impl App {
             self.button(
                 p,
                 (810, 577, 220, 35),
-                "Trigger test press",
+                if a.edge == 1 {
+                    "Test release"
+                } else {
+                    "Trigger test press"
+                },
                 Action::TryHit,
                 false,
             );
@@ -405,13 +478,13 @@ impl App {
 
 impl App {
     pub(super) fn activate_gradient(&mut self) {
-        if self.studio.scene.colour_mode != 2 || self.studio.scene.kind == 0 {
-            self.studio.scene.base = 8;
+        if self.studio.slot(self.slot).colour_mode != 2 || self.studio.slot(self.slot).kind == 0 {
+            self.studio.slot_mut(self.slot).base = 8;
         }
     }
     pub(super) fn pick_gradient(&mut self, x: i32) {
         self.gradient_stop = (0..5)
-            .min_by_key(|&j| (266 + self.studio.scene.points[j] as i32 * 5 - x).abs())
+            .min_by_key(|&j| (266 + self.studio.slot(self.slot).points[j] as i32 * 5 - x).abs())
             .unwrap_or(0);
         self.sliding = Some(false);
     }
@@ -420,7 +493,7 @@ impl App {
         if !(1..4).contains(&j) {
             return;
         }
-        let pts = self.studio.scene.points;
+        let pts = self.studio.slot(self.slot).points;
         let v = (((x - 264).clamp(0, 500) / 5) as u8).clamp(pts[j - 1] + 1, pts[j + 1] - 1);
         if v == pts[j] {
             return;
@@ -429,11 +502,11 @@ impl App {
             self.checkpoint();
             self.sliding = Some(true);
         }
-        self.studio.scene.points[j] = v;
+        self.studio.slot_mut(self.slot).points[j] = v;
         self.activate_gradient();
     }
     fn reaction_options(&mut self, p: &Paint) {
-        let a = self.studio.scene;
+        let a = *self.studio.slot(self.slot);
         let modes = ["Solid", "Two colours", "Gradient"];
         let directions = ["Row", "Column", "Across", "Down"];
         let blends = ["Normal", "Add", "Screen"];

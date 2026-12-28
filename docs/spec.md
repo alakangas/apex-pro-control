@@ -50,3 +50,7 @@ Offer a local-only animated library browser. Audition scenes on the full layout 
 Read the version-15 primary selector and global index separately from the cached map. Verify both repeatability and the settings checksum. Gate temporary writes on matching stored per-key settings. Exclude Left Windows from editing. Keep digital input distinct from any opt-in, hardware-validated relative Hall monitor. Never infer millimetres from ADC readings.
 
 Provide direct stop dragging for the custom gradient, additional spatial mappings, and editable reaction colour progression, direction and width. Keep existing version 1–4 designs readable. Review native renders and compare offline scene results before publication.
+
+## Independent effect layers
+
+Support one to four ordered scenes above the painted layers. Each has separate base, reactive and idle masks, animation timing, imported track edits, gradient, visibility and opacity. Render in the same order locally and over USB. Support new layers limited to the selection, independent duplication, reorder, visibility, undo and removal. Preserve the shared keyboard event clock and bound its history to the longest active reaction. Make audition local and keep the committed composite untouched. Keep legacy single-scene saves compatible with version 5 when possible and validate every referenced recipe before opening layered files.
