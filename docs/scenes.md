@@ -24,7 +24,7 @@ Use `cargo test --locked --all-targets` for offline tests. The ignored scene_ref
 
 ## Scope
 
-The editor supports up to four scenes, each with its own tracks, trigger keys, event types and output masks. Each layer blends into the result below it. The app shares one playback clock and keyboard event stream across the stack. The [Hall monitor](hall-monitor.md) runs separately. Screen and audio capture, image sync, automatic profile switching and persistent lighting writes remain outside this build.
+Each layer can hold a scene with its own tracks, trigger keys, event types and output masks. Each layer blends into the result below it. The app shares one playback clock and keyboard event stream across the stack. The [Hall monitor](hall-monitor.md) runs separately. Screen and audio capture, image sync, automatic profile switching and persistent lighting writes remain outside this build.
 
 ## Editing a library scene
 

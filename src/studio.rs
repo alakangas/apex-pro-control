@@ -3,33 +3,50 @@ use crate::{Colors, layout, load_design};
 pub const CLEAR: u32 = 0x1000000;
 use crate::scene::{Library, Scene};
 use std::sync::Arc;
+// Keep old versions readable, including their separate paint and scene stacks.
+pub const MAX_LAYERS: usize = 1024;
+pub const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub paint: Colors,
+    pub scene: Scene,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: u8,
+    pub effect: u8,
+    pub period: u8,
+    pub reverse: bool,
+}
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            paint: [CLEAR; 256],
+            scene: crate::scene::DEFAULT,
+            name: String::new(),
+            visible: true,
+            opacity: 100,
+            effect: 0,
+            period: 4,
+            reverse: false,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Studio {
-    pub scene: Scene,
-    overlays: Vec<Arc<Scene>>,
-    pub enabled: [bool; 4],
-    pub amount: [u8; 4],
-    pub layers: [Colors; 3],
-    pub opacity: [u8; 3],
-    pub visible: [bool; 3],
+    stack: Vec<Arc<Layer>>,
     pub brightness: u8,
-    pub effect: [u8; 3],
-    pub period: [u8; 3],
-    pub reverse: [bool; 3],
 }
-pub const INITIAL: Studio = Studio {
-    scene: crate::scene::DEFAULT,
-    overlays: Vec::new(),
-    enabled: [true; 4],
-    amount: [100; 4],
-    layers: [[0x60baff; 256], [CLEAR; 256], [CLEAR; 256]],
-    opacity: [100; 3],
-    visible: [true; 3],
-    brightness: 100,
-    effect: [0; 3],
-    period: [4; 3],
-    reverse: [false; 3],
-};
+impl Default for Studio {
+    fn default() -> Self {
+        Self {
+            stack: vec![Arc::new(Layer {
+                paint: [0x60baff; 256],
+                ..Layer::default()
+            })],
+            brightness: 100,
+        }
+    }
+}
 pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     let mut c = 0;
     for shift in [0, 8, 16] {
@@ -156,53 +173,63 @@ impl Brush {
 }
 impl Studio {
     pub fn count(&self) -> usize {
-        1 + self.overlays.len()
+        self.stack.len()
+    }
+    pub fn layer(&self, i: usize) -> &Layer {
+        &self.stack[i]
+    }
+    pub fn layer_mut(&mut self, i: usize) -> &mut Layer {
+        Arc::make_mut(&mut self.stack[i])
     }
     pub fn slot(&self, i: usize) -> &Scene {
-        if i == 0 {
-            &self.scene
-        } else {
-            &self.overlays[i - 1]
-        }
+        &self.layer(i).scene
     }
     pub fn slot_mut(&mut self, i: usize) -> &mut Scene {
-        if i == 0 {
-            &mut self.scene
-        } else {
-            Arc::make_mut(&mut self.overlays[i - 1])
-        }
+        &mut self.layer_mut(i).scene
     }
     pub fn append(&mut self, scene: Scene) -> bool {
-        if self.count() >= 4 {
+        if self.count() >= MAX_LAYERS {
             return false;
         }
-        self.overlays.push(Arc::new(scene));
+        self.stack.push(Arc::new(Layer {
+            scene,
+            ..Layer::default()
+        }));
+        true
+    }
+    pub fn insert(&mut self, i: usize, copy: bool) -> bool {
+        if self.count() >= MAX_LAYERS || i >= self.count() {
+            return false;
+        }
+        let layer = if copy {
+            self.stack[i].clone()
+        } else {
+            Arc::new(Layer::default())
+        };
+        self.stack.insert(i + 1, layer);
         true
     }
     pub fn swap(&mut self, i: usize, j: usize) {
-        let tmp = *self.slot(i);
-        *self.slot_mut(i) = *self.slot(j);
-        *self.slot_mut(j) = tmp;
-        self.enabled.swap(i, j);
-        self.amount.swap(i, j);
+        self.stack.swap(i, j);
     }
     pub fn remove(&mut self, i: usize) {
-        if i >= self.count() || self.count() == 1 {
-            return;
+        if self.count() > 1 && i < self.count() {
+            self.stack.remove(i);
         }
-        for k in i..self.count() - 1 {
-            self.swap(k, k + 1);
-        }
-        self.overlays.pop();
-        let n = self.count();
-        self.enabled[n] = true;
-        self.amount[n] = 100;
+    }
+    pub fn isolate(&mut self, i: usize) {
+        let mut a = self.stack[i].clone();
+        let k = Arc::make_mut(&mut a);
+        k.visible = true;
+        k.scene.composite = 0;
+        self.stack = vec![a];
     }
     pub fn compatible(&self, lib: &Library) -> bool {
         (0..self.count()).all(|i| self.slot(i).compatible(lib))
     }
     pub fn scenes_active(&self) -> bool {
-        (0..self.count()).any(|i| self.enabled[i] && self.amount[i] > 0 && self.slot(i).animated())
+        (0..self.count())
+            .any(|i| self.layer(i).visible && self.layer(i).opacity > 0 && self.slot(i).animated())
     }
     pub fn lifetime(&self) -> u64 {
         (0..self.count())
@@ -218,7 +245,7 @@ impl Studio {
         self.at(0)
     }
     pub fn animated(&self) -> bool {
-        self.scenes_active() || (0..3).any(|i| self.visible[i] && self.effect[i] != 0)
+        self.scenes_active() || self.stack.iter().any(|k| k.visible && k.effect != 0)
     }
     pub fn at(&self, ms: u64) -> Colors {
         self.render(
@@ -234,47 +261,45 @@ impl Studio {
         events: &crate::scene::Events,
     ) -> Colors {
         let mut frame = [0; 256];
-        for k in layout() {
-            let id = k.id;
-            let x = (k.x * 2 + k.width) as f32 / 184.;
-            let y = (k.y * 2 + k.height) as f32 / 12.;
-            let mut c = 0;
-            for i in 0..3 {
-                let v = self.layers[i][id];
-                if self.visible[i] && v != CLEAR {
-                    let alpha = if self.effect[i] == 0 {
-                        1.
-                    } else {
-                        let period = self.period[i] as u64 * 1000;
-                        let time = (ms % period) as f32 / period as f32;
-                        let phase = match self.effect[i] {
-                            1 => 0.,
-                            2 => x,
-                            3 => y,
-                            _ => 2. * (x - 0.5).hypot(y - 0.5),
-                        };
-                        let angle = if self.reverse[i] {
-                            phase + time
-                        } else {
-                            phase - time
-                        };
-                        0.55 + 0.45 * (std::f32::consts::TAU * angle).cos()
-                    };
-                    c = mix(c, v, alpha * self.opacity[i] as f32 / 100.)
-                }
-            }
-            frame[id] = c;
-        }
-        for i in 0..self.count() {
-            if !self.enabled[i] || self.amount[i] == 0 {
+        let keys = layout();
+        for layer in &self.stack {
+            if !layer.visible || layer.opacity == 0 {
                 continue;
             }
             let before = frame;
-            self.slot(i).render(library, events, ms, &mut frame);
-            if self.amount[i] < 100 {
-                for (v, base) in frame.iter_mut().zip(before) {
-                    *v = mix(base, *v, self.amount[i] as f32 / 100.);
+            for k in &keys {
+                let c = layer.paint[k.id];
+                if c != CLEAR {
+                    frame[k.id] = crate::scene::composite(frame[k.id], c, layer.scene.composite);
                 }
+            }
+            layer.scene.render(library, events, ms, &mut frame);
+            if layer.opacity == 100 && layer.effect == 0 {
+                continue;
+            }
+            let period = layer.period as u64 * 1000;
+            let time = (ms % period) as f32 / period as f32;
+            for k in &keys {
+                let id = k.id;
+                let x = (k.x * 2 + k.width) as f32 / 184.;
+                let y = (k.y * 2 + k.height) as f32 / 12.;
+                let alpha = if layer.effect == 0 {
+                    1.
+                } else {
+                    let phase = match layer.effect {
+                        1 => 0.,
+                        2 => x,
+                        3 => y,
+                        _ => 2. * (x - 0.5).hypot(y - 0.5),
+                    };
+                    let angle = if layer.reverse {
+                        phase + time
+                    } else {
+                        phase - time
+                    };
+                    0.55 + 0.45 * (std::f32::consts::TAU * angle).cos()
+                };
+                frame[id] = mix(before[id], frame[id], alpha * layer.opacity as f32 / 100.);
             }
         }
         if self.brightness != 100 {
@@ -285,92 +310,108 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let compositing = (0..self.count()).any(|i| self.slot(i).composite != 0);
-        let multi = compositing
-            || self.count() > 1
-            || !self.enabled[0]
-            || self.amount[0] != 100
-            || self.scene.edge != 0
-            || self.scene.triggers.contains(&false);
-        let mut b = if compositing {
-            b"APC1610v7".to_vec()
-        } else if multi {
-            b"APC1610v6".to_vec()
-        } else {
-            b"APC1610v5".to_vec()
-        };
-        if multi {
-            b.push(self.count() as u8);
-        }
-        for i in 0..self.count() {
-            if multi {
-                b.extend([self.enabled[i] as u8, self.amount[i]]);
+        let mut b = b"APC1610v8".to_vec();
+        b.extend((self.count() as u16).to_le_bytes());
+        b.push(self.brightness);
+        for layer in &self.stack {
+            let a = &layer.scene;
+            b.extend([
+                layer.visible as u8,
+                layer.opacity,
+                layer.effect,
+                layer.period,
+                layer.reverse as u8,
+                layer.name.len() as u8,
+            ]);
+            b.extend(layer.name.as_bytes());
+            for c in layer.paint {
+                b.extend(c.to_be_bytes());
             }
-            let a = self.slot(i);
-            if multi {
-                if compositing {
-                    b.push(a.composite);
-                }
-                b.push(a.edge);
-                for chunk in a.triggers.as_chunks::<8>().0 {
-                    b.push(
-                        chunk
-                            .iter()
-                            .enumerate()
-                            .fold(0, |bits, (j, &on)| bits | ((on as u8) << j)),
-                    );
-                }
+            b.extend([a.composite, a.edge]);
+            for chunk in a.triggers.as_chunks::<8>().0 {
+                b.push(
+                    chunk
+                        .iter()
+                        .enumerate()
+                        .fold(0, |bits, (j, &on)| bits | ((on as u8) << j)),
+                );
             }
             a.encode(&mut b);
             a.encode_edits(&mut b);
             b.extend(a.end_tint.to_be_bytes());
             b.extend([a.colour_mode, a.direction, a.width, a.blend]);
         }
-        b.push(self.brightness);
-        for i in 0..3 {
-            b.extend([
-                self.opacity[i],
-                self.visible[i] as u8,
-                self.effect[i],
-                self.period[i],
-                self.reverse[i] as u8,
-            ]);
-            for c in self.layers[i] {
-                b.extend(c.to_be_bytes())
-            }
-        }
         b.extend(oled);
         b
     }
     pub fn decode(bytes: &[u8]) -> Option<(Self, [u8; 640])> {
-        let mut s = INITIAL;
+        if bytes.len() as u64 > FILE_LIMIT {
+            return None;
+        }
         if let Some((colors, pixels)) = load_design(bytes) {
-            s.layers[0] = colors;
+            let mut s = Self::default();
+            s.layer_mut(0).paint = colors;
             return Some((s, pixels));
         }
-        let compositing = bytes.starts_with(b"APC1610v7");
+        let mut s = Self {
+            stack: Vec::new(),
+            brightness: 100,
+        };
+        let unified = bytes.starts_with(b"APC1610v8");
+        let compositing = unified || bytes.starts_with(b"APC1610v7");
         let multi = compositing || bytes.starts_with(b"APC1610v6");
         let body = if multi || bytes.starts_with(b"APC1610v5") {
             let mut tail = &bytes[9..];
-            let n = if multi {
+            let n = if unified {
+                let (header, r) = tail.split_at_checked(3)?;
+                tail = r;
+                s.brightness = header[2];
+                if s.brightness > 100 {
+                    return None;
+                }
+                u16::from_le_bytes([header[0], header[1]]) as usize
+            } else if multi {
                 let (v, r) = tail.split_first()?;
                 tail = r;
                 *v as usize
             } else {
                 1
             };
-            if !(1..=4).contains(&n) {
+            if n == 0 || n > if unified { MAX_LAYERS } else { 4 } {
                 return None;
             }
-            for i in 0..n {
+            for _ in 0..n {
+                let mut layer = Layer::default();
                 if multi {
                     let (cfg, r) = tail.split_at_checked(2)?;
                     tail = r;
                     if cfg[0] > 1 || cfg[1] > 100 {
                         return None;
                     }
-                    s.enabled[i] = cfg[0] == 1;
-                    s.amount[i] = cfg[1];
+                    layer.visible = cfg[0] == 1;
+                    layer.opacity = cfg[1];
+                }
+                if unified {
+                    let (cfg, r) = tail.split_at_checked(4)?;
+                    if cfg[0] > 4 || !(1..=16).contains(&cfg[1]) || cfg[2] > 1 || cfg[3] > 96 {
+                        return None;
+                    }
+                    layer.effect = cfg[0];
+                    layer.period = cfg[1];
+                    layer.reverse = cfg[2] == 1;
+                    let (name, r) = r.split_at_checked(cfg[3] as usize)?;
+                    layer.name = std::str::from_utf8(name).ok()?.to_owned();
+                    if layer.name.chars().any(char::is_control) {
+                        return None;
+                    }
+                    let (paint, r) = r.split_at_checked(1024)?;
+                    tail = r;
+                    for (dst, c) in layer.paint.iter_mut().zip(paint.as_chunks::<4>().0) {
+                        *dst = u32::from_be_bytes(*c);
+                        if *dst > CLEAR {
+                            return None;
+                        }
+                    }
                 }
                 let mode = if compositing {
                     let (v, r) = tail.split_first()?;
@@ -411,55 +452,68 @@ impl Studio {
                 {
                     return None;
                 }
-                if i == 0 {
-                    s.scene = a;
-                } else {
-                    s.append(a);
-                }
+                layer.scene = a;
+                s.stack.push(Arc::new(layer));
             }
             tail
         } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
-            s.scene = crate::scene::Scene::decode(&mut tail)?;
-            s.scene.decode_edits(&mut tail)?;
+            let mut a = Scene::decode(&mut tail)?;
+            a.decode_edits(&mut tail)?;
+            s.append(a);
             tail
         } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v3") {
-            s.scene = crate::scene::Scene::decode(&mut tail)?;
+            s.append(Scene::decode(&mut tail)?);
             tail
         } else {
             bytes.strip_prefix(b"APC1610v2")?
         };
+        if unified {
+            return Some((s, body.try_into().ok()?));
+        }
         let mut b = body.iter().copied();
         s.brightness = b.next()?;
         if s.brightness > 100 {
             return None;
         }
+        let mut paints = Vec::new();
         for i in 0..3 {
-            s.opacity[i] = b.next()?;
-            if s.opacity[i] > 100 {
+            let opacity = b.next()?;
+            let visible = b.next()?;
+            let effect = b.next()?;
+            let period = b.next()?;
+            let reverse = b.next()?;
+            if opacity > 100
+                || visible > 1
+                || effect > 4
+                || !(1..=16).contains(&period)
+                || reverse > 1
+            {
                 return None;
             }
-            s.visible[i] = match b.next()? {
-                0 => false,
-                1 => true,
-                _ => return None,
+            let mut k = Layer {
+                opacity,
+                visible: visible == 1,
+                effect,
+                period,
+                reverse: reverse == 1,
+                ..Layer::default()
             };
-            s.effect[i] = b.next()?;
-            s.period[i] = b.next()?;
-            if s.effect[i] > 4 || !(1..=16).contains(&s.period[i]) {
-                return None;
-            }
-            s.reverse[i] = match b.next()? {
-                0 => false,
-                1 => true,
-                _ => return None,
-            };
-            for c in &mut s.layers[i] {
+            for c in &mut k.paint {
                 *c = u32::from_be_bytes([b.next()?, b.next()?, b.next()?, b.next()?]);
                 if *c > CLEAR {
                     return None;
                 }
             }
+            if i == 0 || k != Layer::default() {
+                paints.push(Arc::new(k));
+            }
         }
+        // Old files applied all scenes above the entire paint stack.
+        if s.count() == 1 && *s.stack[0] == Layer::default() {
+            s.stack.clear();
+        }
+        paints.append(&mut s.stack);
+        s.stack = paints;
         Some((s, b.collect::<Vec<_>>().try_into().ok()?))
     }
 }
@@ -468,30 +522,31 @@ mod tests {
     use super::*;
     #[test]
     fn composite_modes() {
-        let mut st = INITIAL;
-        st.layers[0].fill(0x804020);
-        st.scene.base = 1;
-        st.scene.mask[0].fill(false);
-        st.scene.mask[0][4] = true;
-        st.scene.composite = 3;
+        let mut st = Studio::default();
+        st.layer_mut(0).paint.fill(0x804020);
+        st.insert(0, false);
+        st.slot_mut(1).base = 1;
+        st.slot_mut(1).mask[0].fill(false);
+        st.slot_mut(1).mask[0][4] = true;
+        st.slot_mut(1).composite = 3;
         let frame = st.frame();
         assert_eq!(frame[4], 0);
         assert_eq!(frame[7], 0x804020);
         for mode in 1..=6 {
-            st.scene.composite = mode;
+            st.slot_mut(1).composite = mode;
             let mut data = st.encode(&[0; 640]);
-            assert_eq!(data[8], b'7');
+            assert_eq!(data[8], b'8');
             assert_eq!(Studio::decode(&data).unwrap().0, st);
-            data[12] = 7;
+            data[18 + 1024] = 7;
             assert!(Studio::decode(&data).is_none());
         }
-        st.scene.composite = 1;
+        st.slot_mut(1).composite = 1;
         assert_eq!(st.frame()[4], 0x804020);
     }
     #[test]
     fn independent_effect_layers() {
-        let mut st = INITIAL;
-        st.scene.base = 1;
+        let mut st = Studio::default();
+        st.slot_mut(0).base = 1;
         let mut a = crate::scene::DEFAULT;
         a.kind = 4;
         a.tint = 0xff0000;
@@ -501,7 +556,7 @@ mod tests {
         a.mask[1][22] = true;
         a.edge = 1;
         st.append(a);
-        st.amount[1] = 50;
+        st.layer_mut(1).opacity = 50;
         let lib = Library::default();
         let mut events = crate::scene::Events::default();
         events.hit(10, 4);
@@ -512,19 +567,20 @@ mod tests {
         assert_eq!((frame[4], frame[22]), (0, 0x800000));
         st.swap(0, 1);
         assert_eq!(st.render(14, &lib, &events)[22], 0);
-        st.enabled[1] = false;
+        st.layer_mut(1).visible = false;
         assert_ne!(st.render(14, &lib, &events)[22], 0);
         for _ in 0..2 {
             assert!(st.append(a));
         }
-        assert!(!st.append(a));
+        assert!(st.append(a));
+        st.remove(4);
         st.slot_mut(3).duration = 30;
         st.slot_mut(3).repeat = 4;
         assert_eq!(st.lifetime(), 12000);
         let mut b = st.encode(&[9; 640]);
-        assert_eq!(&b[..9], b"APC1610v6");
+        assert_eq!(&b[..9], b"APC1610v8");
         assert_eq!(Studio::decode(&b).unwrap().0, st);
-        for (i, v) in [(9, 0), (9, 5), (10, 2), (11, 101), (12, 3)] {
+        for (i, v) in [(9, 0), (9, 5), (12, 2), (13, 101), (14, 5)] {
             let original = b[i];
             b[i] = v;
             assert!(Studio::decode(&b).is_none());
@@ -539,8 +595,8 @@ mod tests {
     #[test]
     fn static_output_does_not_pulse() {
         for c in [0xff646e, 0] {
-            let mut st = INITIAL;
-            st.layers[0].fill(c);
+            let mut st = Studio::default();
+            st.layer_mut(0).paint.fill(c);
             let expected = crate::rgb(&[c; 256]);
             for ms in (0..=12000).step_by(50) {
                 assert_eq!(crate::rgb(&st.at(ms)), expected);
@@ -549,58 +605,92 @@ mod tests {
     }
     #[test]
     fn reaction_options_preserve_legacy_defaults() {
-        let mut st = INITIAL;
-        st.scene.shape = 5;
-        st.scene.direction = 3;
-        st.scene.colour_mode = 2;
-        st.scene.width = 9;
-        st.scene.blend = 1;
+        let mut st = Studio::default();
+        st.slot_mut(0).shape = 5;
+        st.slot_mut(0).direction = 3;
+        st.slot_mut(0).colour_mode = 2;
+        st.slot_mut(0).width = 9;
+        st.slot_mut(0).blend = 1;
         let mut b = st.encode(&[0; 640]);
         assert_eq!(Studio::decode(&b).unwrap().0, st);
-        let tail = b.len() - (1 + 3 * (5 + 1024) + 640);
-        b[tail - 2] = 0;
+        let last = b.len() - 640;
+        b[last - 2] = 0;
         assert!(Studio::decode(&b).is_none());
-        let mut legacy = INITIAL.encode(&[0; 640]);
-        legacy.drain(tail - 8..tail);
-        legacy[8] = b'4';
-        assert_eq!(Studio::decode(&legacy).unwrap().0, INITIAL);
     }
     #[test]
     fn scene_round_trip() {
-        let mut st = INITIAL;
-        st.scene.kind = 3;
-        st.scene.mask[1][4] = false;
-        st.scene.points[2] = 63;
-        st.scene.base = 8;
+        let mut st = Studio::default();
+        st.append(crate::scene::DEFAULT);
+        let a = st.slot_mut(1);
+        a.kind = 3;
+        a.mask[1][4] = false;
+        a.points[2] = 63;
+        a.base = 8;
         let bytes = st.encode(&[77; 640]);
         assert_eq!(Studio::decode(&bytes), Some((st.clone(), [77; 640])));
-        let mut legacy = b"APC1610v3".to_vec();
-        st.scene.encode(&mut legacy);
-        legacy.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
-        assert_eq!(Studio::decode(&legacy), Some((st.clone(), [77; 640])));
-        let mut old = b"APC1610v2".to_vec();
-        old.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
-        assert_eq!(Studio::decode(&old), Some((INITIAL, [77; 640])));
+        for version in 2..=7 {
+            let mut old = format!("APC1610v{version}").into_bytes();
+            if version >= 6 {
+                old.extend([1, 1, 100]);
+                if version == 7 {
+                    old.push(0);
+                }
+                old.push(0);
+                old.extend([255; 32]);
+            }
+            let a = st.slot(1);
+            if version >= 3 {
+                a.encode(&mut old);
+            }
+            if version >= 4 {
+                a.encode_edits(&mut old);
+            }
+            if version >= 5 {
+                old.extend(a.end_tint.to_be_bytes());
+                old.extend([a.colour_mode, a.direction, a.width, a.blend]);
+            }
+            old.push(100);
+            for i in 0..3 {
+                old.extend([100, 1, 0, 4, 0]);
+                for _ in 0..256 {
+                    old.extend(if i == 0 { 0x60baffu32 } else { CLEAR }.to_be_bytes());
+                }
+            }
+            old.extend([77; 640]);
+            assert_eq!(
+                Studio::decode(&old),
+                Some((
+                    if version == 2 {
+                        Studio::default()
+                    } else {
+                        st.clone()
+                    },
+                    [77; 640]
+                ))
+            );
+        }
         for n in [0, 12, 134, bytes.len() - 1] {
             assert!(Studio::decode(&bytes[..n]).is_none());
         }
     }
     #[test]
     fn stack() {
-        let mut s = INITIAL;
-        s.layers[0][4] = 0xff0000;
-        s.layers[1][4] = 0x0000ff;
-        s.opacity[1] = 50;
+        let mut s = Studio::default();
+        s.insert(0, false);
+        s.insert(1, false);
+        s.layer_mut(0).paint[4] = 0xff0000;
+        s.layer_mut(1).paint[4] = 0x0000ff;
+        s.layer_mut(1).opacity = 50;
         assert_eq!(s.frame()[4], 0x800080);
-        s.visible[1] = false;
+        s.layer_mut(1).visible = false;
         s.brightness = 50;
         assert_eq!(s.frame()[4], 0x800000);
-        s.layers[2][4] = 0;
+        s.layer_mut(2).paint[4] = 0;
         assert_eq!(s.frame()[4], 0);
         let mut bytes = s.encode(&[5; 640]);
         assert_eq!(Studio::decode(&bytes), Some((s, [5; 640])));
         assert!(Studio::decode(&bytes[1..]).is_none());
-        bytes[9 + 16 + 9] = 101;
+        bytes[13] = 101;
         assert!(Studio::decode(&bytes).is_none());
         assert_eq!(
             Studio::decode(&crate::design(&[9; 256], &[0; 640]))
@@ -612,14 +702,14 @@ mod tests {
     }
     #[test]
     fn periodic_layers() {
-        let mut s = INITIAL;
-        s.effect = [2, 0, 0];
-        s.period[0] = 3;
+        let mut s = Studio::default();
+        s.layer_mut(0).effect = 2;
+        s.layer_mut(0).period = 3;
         assert_ne!(s.at(0), s.at(750));
         assert_eq!(s.at(0), s.at(3000));
-        s.reverse[0] = true;
+        s.layer_mut(0).reverse = true;
         let mut forward = s.clone();
-        forward.reverse[0] = false;
+        forward.layer_mut(0).reverse = false;
         assert_eq!(s.at(750), forward.at(2250));
         assert_eq!(Studio::decode(&s.encode(&[0; 640])).unwrap().0, s);
     }

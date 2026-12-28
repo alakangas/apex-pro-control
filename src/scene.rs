@@ -258,7 +258,7 @@ pub const MODES: [&str; 7] = [
     "Darken",
     "Difference",
 ];
-fn composite(base: u32, colour: u32, mode: u8) -> u32 {
+pub(crate) fn composite(base: u32, colour: u32, mode: u8) -> u32 {
     if mode == 0 {
         return colour;
     }

@@ -10,7 +10,7 @@ impl App {
     }
     pub(super) fn audition(&self, id: u8, idle: bool, ms: u64) -> Colors {
         let mut copy = self.studio.clone();
-        copy.enabled[self.slot] = true;
+        copy.layer_mut(self.slot).visible = true;
         let a = copy.slot_mut(self.slot);
         if !idle || id != 0 {
             a.base = id;
@@ -26,6 +26,9 @@ impl App {
             if age < 1500 && age <= ms {
                 events.hit(ms - age, *key);
             }
+        }
+        if self.solo {
+            copy.isolate(self.slot);
         }
         copy.render(ms, &self.library, &events)
     }
@@ -93,58 +96,61 @@ impl App {
             }
             self.controls.push((a, Action::Choose(id)));
         }
-        p.label((36,637,1008,42),"Hover to preview on the keyboard above. Click to use a scene. Esc cancels. No USB output.",16,DIM,true);
+        p.label(
+            (36, 638, 1008, 42),
+            "Hover to audition    ·    Click to choose    ·    Esc to cancel",
+            16,
+            DIM,
+            true,
+        );
     }
     pub(super) fn transport(&mut self, p: &Paint) {
-        let ms = self.time();
-        let live = self.stream.is_some();
-        let active = self.playing.is_some();
-        if live {
-            self.button(p, (36, 638, 124, 41), "Restart", Action::Restart, false);
-            p.label((168, 638, 62, 41), "LIVE", 15, MINT, true);
-        } else {
-            self.button(
-                p,
-                (36, 638, 124, 41),
-                if active { "Pause" } else { "Play preview" },
-                Action::Play,
-                active,
-            );
-            self.button(p, (168, 638, 62, 41), "+0.1 s", Action::StepTime, false);
-        }
-        p.fill((244, 656, 346, 5), 0x383949, 4);
-        let w = ((ms % 12000) * 346 / 12000) as i32;
-        let tint = if live { 0x68e4c2 } else { MINT };
-        if w > 0 {
-            p.fill((244, 656, w, 5), tint, 5)
-        }
-        p.fill((238 + w, 652, 13, 13), tint, 13);
-        if !live {
-            self.controls.push(((235, 639, 363, 39), Action::Seek));
-        }
-        p.label(
-            (599, 638, 91, 41),
-            &format!("{:.1} s", ms as f64 / 1000.),
-            15,
-            tint,
-            true,
-        );
-        p.label(
-            (695, 638, 111, 41),
-            if live { "USB live" } else { "Local only" },
-            15,
-            if live { MINT } else { DIM },
-            true,
-        );
+        let t = self.time();
+        let is_playing = self.playing.is_some();
+        p.fill((36, 638, 1008, 42), PANEL, 12);
         self.button(
             p,
-            (816, 638, 228, 41),
-            if live {
-                "Stop and restore RGB"
+            (43, 643, 82, 32),
+            if is_playing { "Pause" } else { "Play" },
+            Action::Play,
+            false,
+        );
+        self.button(p, (131, 643, 78, 32), "Restart", Action::Restart, false);
+        self.button(p, (215, 643, 70, 32), "+0.1 s", Action::StepTime, false);
+        let x = 305;
+        let w = 405;
+        let v = ((t % 12000) * w as u64 / 12000) as i32;
+        p.fill((x, 657, w, 4), 0x404251, 4);
+        if v > 0 {
+            p.fill((x, 657, v, 4), MINT, 4);
+        }
+        p.fill((x + v - 6, 653, 12, 12), MINT, 12);
+        self.controls.push(((293, 641, 430, 36), Action::Seek));
+        p.label(
+            (726, 641, 88, 36),
+            &format!("{:.1} s", t as f64 / 1000.),
+            15,
+            INK,
+            true,
+        );
+        if !self.scenes {
+            self.button(p, (815, 643, 115, 32), "Select same", Action::Same, false);
+            self.button(p, (935, 643, 100, 32), "Erase", Action::Erase, false);
+            return;
+        }
+        p.label(
+            (820, 641, 211, 36),
+            if self.solo {
+                "Solo • selected layer"
+            } else if self.gallery.is_some() {
+                "Audition • Esc to cancel"
+            } else if self.stream.is_some() {
+                "Mirroring preview"
             } else {
-                "Play on keyboard"
+                "Local preview"
             },
-            Action::Stream,
+            14,
+            DIM,
             true,
         );
     }

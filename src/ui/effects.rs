@@ -57,7 +57,7 @@ impl App {
         if down != self.held[id]
             && (down
                 || (0..self.studio.count()).any(|i| {
-                    self.studio.enabled[i]
+                    self.studio.layer(i).visible
                         && self.studio.slot(i).edge != 0
                         && self.studio.slot(i).triggers[id]
                 }))

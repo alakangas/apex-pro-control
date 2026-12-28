@@ -64,3 +64,9 @@ Support blend modes for the spatial effect of each scene, preserving masks and i
 ## Physical lighting preview
 
 Project the Nordic board procedurally from key pitch, cap dimensions and an adjustable viewing angle. Cache light-independent shape and shading data, then colour it from the same RGB frame used by playback. Include the stepped ISO Return, original function-row spacing, OLED and roller. Keep label visibility, hover, selection, paint sampling and drag selection aligned at every angle. A flat editing mode remains available. This is a local visual preference and must not change recipe coordinates, design files, device output or USB activity.
+
+## Lighting workspace
+
+Use one ordered layer stack on the right, with colour and motion visible together and a separate inspector for advanced scene details. Each layer owns its paint, animation, optional scene, blend, opacity and visibility. Allow insertion above the selected layer, duplicate, rename, delete, reorder, scroll, solo and undo. Preserve old designs by placing their paint below their effects. Use a bounded file parser and shared snapshots to avoid copying untouched layers.
+
+Provide one explicit mirror toggle independent of timeline play, pause, restart, stepping and scrubbing. Use the same lighting result for the display and USB, including colour auditions, gallery previews, solo and static frames. Exclude key labels, selection outlines and other editor chrome. Turning mirroring off, leaving Lighting and closing the window return control to the keyboard. Keep OLED submission separate.

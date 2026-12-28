@@ -208,12 +208,17 @@ pub fn run(action: Request) -> Result<Reply, String> {
             use std::time::{Duration, Instant};
             let mut last_check = Instant::now();
             let mut sent = false;
+            let mut last = None;
             let playback = (|| -> Result<(), String> {
                 while let Ok(colors) = frames.recv_timeout(Duration::from_secs(2)) {
                     if last_check.elapsed() >= Duration::from_millis(500) {
                         conflicts()?;
                         last_check = Instant::now();
                     }
+                    if last.as_ref() == Some(&colors) {
+                        continue;
+                    }
+                    last = Some(colors);
                     sent = true;
                     device
                         .send_feature_report(&rgb(&colors))
@@ -369,9 +374,9 @@ fn physical_motion() {
     use std::{sync::mpsc, time::Duration};
     let (tx, rx) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || run(Request::Playback(rx)));
-    let mut scene = studio::INITIAL;
-    scene.effect[0] = 2;
-    scene.period[0] = 2;
+    let mut scene = studio::Studio::default();
+    scene.layer_mut(0).effect = 2;
+    scene.layer_mut(0).period = 2;
     scene.brightness = 22;
     for n in 0..40 {
         tx.send(scene.at(n * 50)).expect("Playback ended early");
@@ -386,11 +391,11 @@ fn physical_motion() {
 fn physical_reactions() {
     use std::{sync::mpsc, time::Duration};
     let lib = scene::Library::parse(&std::fs::read("target/Scenes.apexrgb").unwrap()).unwrap();
-    let mut scene = studio::INITIAL;
+    let mut scene = studio::Studio::default();
     scene.brightness = 18;
-    scene.scene.base = 9;
-    scene.scene.library = lib.id;
-    scene.scene.kind = 3;
+    scene.slot_mut(0).base = 9;
+    scene.slot_mut(0).library = lib.id;
+    scene.slot_mut(0).kind = 3;
     let mut events = scene::Events::default();
     let (tx, rx) = mpsc::sync_channel(1);
     let worker = std::thread::spawn(move || run(Request::Playback(rx)));
@@ -399,11 +404,11 @@ fn physical_reactions() {
             events.hit(i * 50, 4);
         }
         if i == 20 {
-            scene.scene.kind = 2;
+            scene.slot_mut(0).kind = 2;
             events.hit(i * 50, 7);
         }
         if i == 36 {
-            scene.scene.kind = 1;
+            scene.slot_mut(0).kind = 1;
             events.hit(i * 50, 26);
         }
         tx.send(scene.render(i * 50, &lib, &events)).unwrap();

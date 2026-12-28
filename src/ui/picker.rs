@@ -163,7 +163,7 @@ impl App {
         if !self.scenes {
             let mut brush = self.brush;
             brush.stops[self.stop] = c;
-            brush.paint(&mut copy.layers[self.layer], &self.selected);
+            brush.paint(&mut copy.layer_mut(self.slot).paint, &self.selected);
         } else if self.tracks {
             if let Some((_, _, mut edit)) = self.track_data() {
                 edit.stops[self.node.min(edit.len as usize - 1)].1 = c;
