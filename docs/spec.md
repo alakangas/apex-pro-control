@@ -40,3 +40,7 @@ Separate local painting from playback. Each layer has its own effect, period and
 Keep base paint, timed scenes, reactive effects and idle settings separate. Support a versioned private library of spatial recipes with ordered stops, masked composition and per-zone routing. Validate the numeric renderer against the independent reference before keyboard playback. Preserve old designs. Save effect settings and selections without event history. Local playback and physical output share a single clock and frame path.
 
 Offer local fade, row wave and radial ripple triggered by real presses or deliberate clicks. Bound event lifetime and queue size. Allow keyboard-specific background reactions only during explicitly enabled playback. No text conversion, hooks, input logging or network. Show real down/up state with a recent timeline and configured thresholds. Reserve millimetres of live travel for calibrated device data.
+
+## Animation preview and direct lighting stability
+
+Offer a local-only animated library browser. Audition scenes on the full layout without changing the saved design or sending audition frames over USB. Provide a seekable timeline, step controls and an unambiguous indication of whether playback is local or on the device. Preserve the committed design on cancel. Allow non-destructive edits to imported tracks independent of the private library. Verify static output with repeated byte comparisons and separate observed hardware checks for direct mode, continuous updates and release. Keep experimental lighting behavior separate from flash writes.

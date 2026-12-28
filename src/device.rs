@@ -420,3 +420,17 @@ fn physical_reactions() {
     drop(tx);
     worker.join().unwrap().unwrap();
 }
+
+#[test]
+#[ignore = "Explicit return to onboard lighting on attached 1610"]
+fn physical_release_only() {
+    run(Request::Restore).unwrap();
+}
+
+#[test]
+#[ignore = "One solid frame matching the Nordic GG 105-zone report"]
+fn physical_nordic_coral() {
+    let frame = rgb(&[0xff646e; 256]);
+    assert_eq!(frame[2], 105);
+    run(Request::Feature(Box::new(frame))).unwrap();
+}

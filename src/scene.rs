@@ -12,6 +12,7 @@ pub struct Library {
 pub struct Recipe {
     pub name: String,
     zones: Vec<Zone>,
+    groups: Vec<(usize, usize)>,
 }
 struct Zone {
     id: usize,
@@ -21,6 +22,7 @@ struct Zone {
     tracks: Vec<Track>,
 }
 struct Track {
+    group: usize,
     period: u16,
     wave: i16,
     distance: u16,
@@ -97,6 +99,7 @@ impl Library {
                             return None;
                         }
                         tracks.push(Track {
+                            group: 0,
                             period,
                             wave,
                             distance,
@@ -112,7 +115,25 @@ impl Library {
                     tracks,
                 });
             }
+            let mut groups: Vec<(usize, usize)> = Vec::new();
+            for z in 0..zones.len() {
+                for k in 0..zones[z].tracks.len() {
+                    let a = &zones[z].tracks[k];
+                    let id = groups
+                        .iter()
+                        .position(|&(i, j)| {
+                            let r = &zones[i].tracks[j];
+                            j == k && r.wave == a.wave && r.period == a.period && r.stops == a.stops
+                        })
+                        .unwrap_or_else(|| {
+                            groups.push((z, k));
+                            groups.len() - 1
+                        });
+                    zones[z].tracks[k].group = id;
+                }
+            }
             entries.push(Recipe {
+                groups,
                 name: name.into(),
                 zones,
             });
@@ -127,21 +148,25 @@ impl Library {
     }
 }
 impl Track {
-    fn at(&self, time: u64, scale: u8, reverse: bool) -> u32 {
-        let t = if self.period == 0 {
-            0
-        } else {
-            (time as u32 as f64 * (65536. / self.period as f64)) as i64
+    fn at(&self, time: u64, scale: u8, reverse: bool, edit: Option<&Edit>) -> u32 {
+        let (period, wave, stops) = match edit {
+            Some(e) => (e.period, e.wave, &e.stops[..e.len as usize]),
+            None => (self.period, self.wave, self.stops.as_slice()),
         };
-        let k = if self.wave == 0 {
+        let t = if period == 0 {
             0
         } else {
-            134217728 / self.wave as i64
+            (time as u32 as f64 * (65536. / period as f64)) as i64
+        };
+        let k = if wave == 0 {
+            0
+        } else {
+            134217728 / wave as i64
         };
         let space = k * self.distance as i64 * 100 / scale.max(1) as i64;
         let phase = (((if reverse { -t } else { t }) << 16) - space) as u32 >> 16;
-        let (mut pos, mut c) = self.stops[0];
-        for &(next, v) in &self.stops[1..] {
+        let (mut pos, mut c) = stops[0];
+        for &(next, v) in &stops[1..] {
             if phase < (next as u32) * 256 {
                 return blend(c, v, (phase - pos as u32 * 256) / (next - pos) as u32);
             }
@@ -151,10 +176,55 @@ impl Track {
         c
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edit {
+    pub recipe: u8,
+    pub group: u16,
+    pub period: u16,
+    pub wave: i16,
+    pub len: u8,
+    pub stops: [(u8, u32); 24],
+}
+pub type Edits = [Edit; 16];
+pub const EMPTY_EDITS: Edits = [Edit {
+    recipe: 0,
+    group: 0,
+    period: 0,
+    wave: 0,
+    len: 0,
+    stops: [(0, 0); 24],
+}; 16];
 impl Recipe {
-    fn render(&self, time: u64, scale: u8, reverse: bool, frame: &mut Colors) {
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+    pub fn template(&self, recipe: u8, group: usize) -> Option<(usize, Edit)> {
+        let &(z, k) = self.groups.get(group)?;
+        let tr = &self.zones[z].tracks[k];
+        if tr.stops.len() > 24 {
+            return None;
+        }
+        let mut edit = Edit {
+            recipe,
+            group: group as u16,
+            period: tr.period,
+            wave: tr.wave,
+            len: tr.stops.len() as u8,
+            ..Edit::default()
+        };
+        edit.stops[..tr.stops.len()].copy_from_slice(&tr.stops);
+        Some((k, edit))
+    }
+    fn render(&self, time: u64, settings: &Scene, recipe: u8, frame: &mut Colors) {
         for z in &self.zones {
-            let sample = |i: usize| z.tracks[i].at(time, scale, reverse);
+            let sample = |i: usize| {
+                let tr = &z.tracks[i];
+                let edit = settings
+                    .edits
+                    .iter()
+                    .find(|e| e.recipe == recipe && e.group as usize == tr.group);
+                tr.at(time, settings.scale, settings.reverse, edit)
+            };
             let mut c = z.color;
             if !z.tracks.is_empty() {
                 let mut fg = sample(0);
@@ -181,6 +251,7 @@ impl Recipe {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scene {
+    pub edits: Edits,
     pub library: [u8; 16],
     pub base: u8,
     pub idle: u8,
@@ -202,6 +273,7 @@ pub struct Scene {
     pub opacity: u8,
 }
 pub const DEFAULT: Scene = Scene {
+    edits: EMPTY_EDITS,
     library: [0; 16],
     base: 0,
     idle: 0,
@@ -259,7 +331,57 @@ impl Events {
     }
 }
 impl Scene {
+    pub fn encode_edits(&self, b: &mut Vec<u8>) {
+        for e in self.edits {
+            b.push(e.recipe);
+            b.extend(e.group.to_le_bytes());
+            b.extend(e.period.to_le_bytes());
+            b.extend(e.wave.to_le_bytes());
+            b.push(e.len);
+            for (p, c) in e.stops.iter().take(e.len as usize) {
+                b.push(*p);
+                b.extend(c.to_be_bytes());
+            }
+        }
+    }
+    pub fn decode_edits(&mut self, b: &mut &[u8]) -> Option<()> {
+        for e in &mut self.edits {
+            e.recipe = byte(b)?;
+            e.group = u16::from_le_bytes(take(b)?);
+            e.period = u16::from_le_bytes(take(b)?);
+            e.wave = i16::from_le_bytes(take(b)?);
+            e.len = byte(b)?;
+            if e.len > 24
+                || e.recipe != 0 && (!(9..=72).contains(&e.recipe) || e.len == 0)
+                || e.recipe == 0 && e.len != 0
+            {
+                return None;
+            }
+            let stops = &mut e.stops[..e.len as usize];
+            for v in stops.iter_mut() {
+                *v = (byte(b)?, u32::from_be_bytes(take(b)?));
+                if v.1 > 0xffffff {
+                    return None;
+                }
+            }
+            if !stops.is_sorted_by_key(|s| s.0) || e.stops[0].0 != 0 {
+                return None;
+            }
+        }
+        Some(())
+    }
     pub fn compatible(&self, lib: &Library) -> bool {
+        for e in self.edits.iter().filter(|e| e.recipe != 0) {
+            if lib.id != self.library
+                || lib
+                    .entries
+                    .get(e.recipe as usize - 9)
+                    .and_then(|r| r.template(e.recipe, e.group as usize))
+                    .is_none()
+            {
+                return false;
+            }
+        }
         let id = self.base.max(self.idle) as usize;
         id < BUILTINS.len() || (self.library == lib.id && id - BUILTINS.len() < lib.entries.len())
     }
@@ -338,6 +460,8 @@ impl Scene {
         }
         let points = take::<5>(b)?;
         let [shape, origin, opacity] = take(b)?;
+        // Legacy media-button origins follow the nearest key on the Nordic map.
+        let origin = if origin == 251 { 86 } else { origin };
         if points[0] != 0
             || points[4] != 100
             || points.windows(2).any(|p| p[0] >= p[1])
@@ -353,6 +477,7 @@ impl Scene {
             *panel = std::array::from_fn(|i| bits[i / 8] & (1 << (i % 8)) != 0);
         }
         Some(Self {
+            edits: EMPTY_EDITS,
             library,
             base,
             idle,
@@ -433,7 +558,7 @@ impl Scene {
         } else if index >= 9
             && let Some(recipe) = lib.entries.get((index - 9) as usize)
         {
-            recipe.render(time, self.scale, self.reverse, &mut bg);
+            recipe.render(time, self, index, &mut bg);
         }
         if activity {
             bg.fill(0x101833)
@@ -570,7 +695,7 @@ mod tests {
         for r in lib.entries {
             for t in [0, 137, 721, 2354, 9876] {
                 let mut f = [0; 256];
-                r.render(t, 100, false, &mut f);
+                r.render(t, &DEFAULT, 9, &mut f);
                 for z in &r.zones {
                     out.extend(&f[z.id].to_be_bytes()[1..]);
                 }

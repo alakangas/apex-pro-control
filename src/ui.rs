@@ -60,6 +60,14 @@ enum Action {
     Scenes(bool),
     Panel(usize),
     Recipe(bool),
+    Browse(i8),
+    Choose(u8),
+    CancelBrowse,
+    Seek,
+    SlideStop,
+    Glow,
+    Tracks,
+    Adjust(u8, i32),
     React(u8),
     Tint(u32),
     Knob(usize, i8),
@@ -107,6 +115,13 @@ struct App {
     test_clock: Option<Instant>,
     since: [u64; 256],
     released: [u64; 256],
+    gallery: Option<(bool, usize, Instant)>,
+    scrub: bool,
+    sliding: Option<bool>,
+    glow: bool,
+    tracks: bool,
+    group: usize,
+    node: usize,
     motion: bool,
     playing: Option<Instant>,
     elapsed: u64,
@@ -143,7 +158,7 @@ thread_local! {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
         gradient_stop:1,scenes:false,panel:0,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
-        test_clock:None,since:[0;256],released:[0;256],motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tracks:false,group:0,node:0,motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
@@ -258,6 +273,8 @@ impl Paint {
     }
 }
 mod effects;
+mod gallery;
+mod tracks;
 use effects::*;
 impl App {
     fn button(&mut self, p: &Paint, a: Area, title: &str, action: Action, active: bool) {
@@ -647,7 +664,27 @@ impl App {
         ) {
             brush.paint(&mut preview.layers[self.layer], &self.selected)
         }
-        let frame = self.frame(&preview);
+        let frame = if let Some((idle, page, start)) = self.gallery {
+            let id = match self.hover {
+                Some(Action::Choose(i)) => i,
+                _ => {
+                    let current = if idle {
+                        self.studio.scene.idle
+                    } else {
+                        self.studio.scene.base
+                    };
+                    if current as usize / 9 == page {
+                        current
+                    } else {
+                        page as u8 * 9
+                    }
+                }
+            };
+            self.audition(id, idle, start.elapsed().as_millis() as u64)
+        } else {
+            self.frame(&preview)
+        };
+        let vivid = self.gallery.is_some() || self.glow;
         let all = count == keys.len();
         for k in keys {
             let x = 80 + k.x * 10;
@@ -657,10 +694,15 @@ impl App {
             let a = (x, y, w, h);
             let c = frame[k.id];
             let sel = self.selected[k.id] && !all;
-            let surface = studio::mix(0x171822, c, 0.30);
+            let surface = if vivid {
+                c
+            } else {
+                studio::mix(0x171822, c, 0.42)
+            };
+            let bright = vivid && ((c >> 16) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) > 1330;
             p.fill(
                 (x - 2, y - 2, w + 4, h + 4),
-                studio::mix(0x101117, c, 0.10),
+                studio::mix(0x101117, c, if vivid { 0.25 } else { 0.10 }),
                 13,
             );
             p.fill(
@@ -685,7 +727,7 @@ impl App {
                 (x, y, w, h - 3),
                 k.label,
                 if k.label.len() > 3 { 11 } else { 14 },
-                INK,
+                if bright { BG } else { INK },
                 true,
             );
             self.controls.push((a, Action::Key(k.id)));
@@ -701,6 +743,10 @@ impl App {
             ] {
                 p.fill(rect, MINT, 0)
             }
+        }
+        if self.gallery.is_some() {
+            self.gallery_view(p);
+            return;
         }
         if self.scenes {
             self.scene_editor(p);
@@ -1371,6 +1417,17 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
+        if self.gallery.is_some()
+            && !matches!(
+                a,
+                Action::CancelBrowse | Action::Browse(_) | Action::Choose(_)
+            )
+        {
+            self.close_gallery(h);
+            if !matches!(a, Action::Tab(_) | Action::Scenes(_)) {
+                return;
+            }
+        }
         if matches!(a, Action::Fill | Action::Erase)
             && !layout().iter().any(|k| self.selected[k.id])
         {
@@ -1506,6 +1563,7 @@ impl App {
                 }
             }
             Action::Scenes(v) => {
+                self.tracks = false;
                 self.scenes = v;
                 if !v && self.studio.scene.base != 0 {
                     self.status="A scene covers painted keys. Choose Painted layers in Base to see the underlying design.".into();
@@ -1517,12 +1575,72 @@ impl App {
                     self.events.idle = false;
                     self.events.last = self.time();
                 }
+                self.group = 0;
+                self.node = 0;
                 self.panel = i;
                 self.focus = None;
             }
-            Action::Recipe(idle) => unsafe {
-                PostMessageW(h, WM_APP + 6, idle as usize, 0);
-            },
+            Action::Recipe(idle) => {
+                if self.stream.is_some() {
+                    self.status = "Stop keyboard playback before browsing local previews.".into();
+                    return;
+                }
+                let id = if idle {
+                    self.studio.scene.idle
+                } else {
+                    self.studio.scene.base
+                };
+                self.gallery = Some((idle, id as usize / 9, Instant::now()));
+                self.focus = None;
+                unsafe {
+                    SetTimer(h, 5, 66, None);
+                }
+            }
+            Action::CancelBrowse => self.close_gallery(h),
+            Action::Browse(d) => {
+                if let Some((_, page, _)) = &mut self.gallery {
+                    let pages = (9 + self.library.entries.len()).div_ceil(9);
+                    *page = (*page as isize + d as isize).rem_euclid(pages as isize) as usize;
+                }
+            }
+            Action::Choose(id) => {
+                if let Some((idle, ..)) = self.gallery {
+                    self.close_gallery(h);
+                    self.checkpoint();
+                    let a = &mut self.studio.scene;
+                    if idle {
+                        a.idle = id;
+                    } else {
+                        a.base = id;
+                    }
+                    a.library =
+                        if a.base >= 9 || a.idle >= 9 || a.edits.iter().any(|e| e.recipe != 0) {
+                            self.library.id
+                        } else {
+                            [0; 16]
+                        };
+                    self.events = scene::Events {
+                        idle: idle && id != 0,
+                        ..Default::default()
+                    };
+                    self.elapsed = 0;
+                    self.playing = None;
+                    self.play(h);
+                    self.status =
+                        "Previewing in the app. Play on keyboard starts temporary USB output."
+                            .into();
+                }
+            }
+            Action::Tracks => {
+                self.tracks = !self.tracks;
+                self.group = 0;
+                self.node = 0;
+                self.focus = None;
+            }
+            Action::Adjust(code, d) => self.adjust(code, d),
+            Action::Glow => self.glow = !self.glow,
+            Action::Seek | Action::SlideStop => (),
+
             Action::Scope(all) => {
                 if !all && !layout().iter().any(|k| self.selected[k.id]) {
                     self.status = "Select keys first.".into();
@@ -1973,7 +2091,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             );
         }
         WM_ERASEBKGND => return 1,
-        WM_TIMER if wp == 4 => (),
+        WM_TIMER if wp == 4 || wp == 5 => (),
         WM_TIMER if wp == 3 => {
             if !APP.with_borrow(|s| s.stopping) {
                 KillTimer(h, 3);
@@ -1998,7 +2116,6 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 return 0;
             }
         }
-        n if n == WM_APP + 6 => recipe_menu(h, wp != 0),
         n if n == WM_APP + 1 => file_dialog(h, wp != 0),
         n if n == WM_APP + 2 => bitmap_dialog(h),
         n if n == WM_APP + 3 => import_base(h, None),
@@ -2023,7 +2140,10 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 lpCustColors: colors.as_mut_ptr(),
                 Flags: CC_FULLOPEN | CC_RGBINIT,
                 rgbResult: APP.with_borrow(|s| {
-                    bgr(if s.scenes {
+                    bgr(if s.tracks && s.scenes {
+                        s.track_data()
+                            .map_or(0, |(_, _, e)| e.stops[s.node.min(e.len as usize - 1)].1)
+                    } else if s.scenes {
                         if s.panel == 3 {
                             s.studio.scene.stops[s.gradient_stop]
                         } else {
@@ -2040,7 +2160,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     s.custom = colors;
                     s.action(
                         h,
-                        if s.scenes {
+                        if s.tracks && s.scenes {
+                            Action::Adjust(5, bgr(cc.rgbResult) as i32)
+                        } else if s.scenes {
                             Action::Tint(bgr(cc.rgbResult))
                         } else {
                             Action::Color(bgr(cc.rgbResult))
@@ -2058,6 +2180,17 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             }
             s.hover = None;
         }),
+        WM_KEYDOWN if APP.with_borrow(|s| s.gallery.is_some()) && matches!(wp, 27 | 37 | 39) => APP
+            .with_borrow_mut(|s| {
+                s.action(
+                    h,
+                    match wp {
+                        27 => Action::CancelBrowse,
+                        37 => Action::Browse(-1),
+                        _ => Action::Browse(1),
+                    },
+                )
+            }),
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP if APP.with_borrow(|s| s.testing) => {
             if wp == 0x73 && msg == WM_SYSKEYDOWN {
                 return DefWindowProcW(h, msg, wp, lp);
@@ -2091,7 +2224,11 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
             if APP.with_borrow(|s| {
-                s.tab == 0 && s.playing.is_some() && s.studio.scene.animated()
+                s.tab == 0
+                    && s.gallery.is_none()
+                    && s.playing.is_some()
+                    && s.studio.scene.animated()
+                    && !(s.focus.is_some() && matches!(wp, 13 | 32) || wp == 9)
             }) =>
         {
             if wp == 0x73 && msg == WM_SYSKEYDOWN {
@@ -2172,7 +2309,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             if msg == WM_MOUSEMOVE
                 && (wp & 1 == 0
                     || APP.with_borrow(|s| {
-                        s.drag.is_none() && s.level.is_none() && s.drawing.is_none() && !s.tracking
+                        !s.scrub
+                            && s.sliding.is_none()
+                            && s.drag.is_none()
+                            && s.level.is_none()
+                            && s.drawing.is_none()
+                            && !s.tracking
                     }))
             {
                 APP.with_borrow_mut(|s| {
@@ -2217,6 +2359,17 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         .find(|(area, _)| inside(*area, x, y))
                         .map(|(_, a)| *a)
                     {
+                        Some(Action::SlideStop) => {
+                            s.select_stop(x);
+                            return;
+                        }
+                        Some(Action::Seek) => {
+                            if s.stream.is_some() {
+                                return;
+                            }
+                            s.pause(h);
+                            s.scrub = true;
+                        }
                         Some(Action::Track) => s.tracking = true,
                         Some(Action::Level(i)) => s.action(h, Action::Level(i)),
                         Some(Action::Key(id)) => {
@@ -2231,7 +2384,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         None => (),
                     }
                 }
-                if let Some((ax, ay, original, ctrl)) = s.drag {
+                if s.sliding.is_some() {
+                    s.slide_stop(x);
+                } else if s.scrub {
+                    s.elapsed = ((x - 244).clamp(0, 346) as u64 * 12000) / 346;
+                    s.events.last = s.elapsed;
+                } else if let Some((ax, ay, original, ctrl)) = s.drag {
                     s.point = (x, y);
                     let (l, r, t, b) = (ax.min(x), ax.max(x), ay.min(y), ay.max(y));
                     s.selected = if ctrl { original } else { [false; 256] };
@@ -2260,7 +2418,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             });
             if msg == WM_LBUTTONDOWN
                 && APP.with_borrow(|s| {
-                    s.drag.is_some() || s.level.is_some() || s.drawing.is_some() || s.tracking
+                    s.scrub
+                        || s.sliding.is_some()
+                        || s.drag.is_some()
+                        || s.level.is_some()
+                        || s.drawing.is_some()
+                        || s.tracking
                 })
             {
                 SetCapture(h);
@@ -2270,6 +2433,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             ReleaseCapture();
             APP.with_borrow_mut(|s| {
                 s.drawing = None;
+                s.sliding = None;
+                s.scrub = false;
                 s.tracking = false;
                 s.level = None;
                 s.drag = None;
@@ -2277,6 +2442,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_CAPTURECHANGED => APP.with_borrow_mut(|s| {
             s.drawing = None;
+            s.sliding = None;
+            s.scrub = false;
             s.tracking = false;
             s.level = None;
             s.drag = None;
@@ -2513,6 +2680,8 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                     Some((c, p)) => {
                         s.events = scene::Events::default();
                         s.panel = 0;
+                        s.tracks = false;
+                        s.group = 0;
                         s.scenes = c.scene.animated();
                         s.checkpoint();
                         s.saved = c;
@@ -2982,6 +3151,42 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+fn sample_track(s: &mut App) {
+    let mut data = b"APCRGB01".to_vec();
+    data.extend([
+        1, 1, 1, b'A', 4, 0, 0, 0, 1, 255, 160, 15, 32, 0, 0, 0, 3, 0, 139, 92, 255, 128, 255, 84,
+        93, 255, 139, 92, 255,
+    ]);
+    s.library = scene::Library::parse(&data).unwrap();
+    s.studio.scene.base = 9;
+    s.studio.scene.library = s.library.id;
+}
+#[test]
+fn preview_and_edit_are_local() {
+    APP.with_borrow_mut(|s| {
+        let before = s.studio;
+        assert_ne!(s.audition(2, false, 0), s.audition(2, false, 1000));
+        assert_eq!(before, s.studio);
+        sample_track(s);
+        s.select_stop(440);
+        s.slide_stop(505);
+        s.slide_stop(535);
+        s.sliding = None;
+        assert_eq!(s.track_data().unwrap().2.stops[1].0, 160);
+        s.undo();
+        assert_eq!(s.track_data().unwrap().2.stops[1].0, 128);
+        s.adjust(5, 0xab1234);
+        s.adjust(8, 0);
+        let edit = s.track_data().unwrap().2;
+        assert_eq!(edit.len, 4);
+        assert_eq!(edit.stops[1].1, 0xab1234);
+        let (loaded, _) = studio::Studio::decode(&s.studio.encode(&[0; 640])).unwrap();
+        assert_eq!(loaded, s.studio);
+        assert!(loaded.scene.compatible(&s.library));
+        assert!(s.stream.is_none() && s.job.is_none());
+    });
+}
 #[test]
 #[ignore = "render editor for visual review"]
 fn render_review() {
@@ -3016,18 +3221,53 @@ fn render_review() {
             let large = CreateCompatibleBitmap(dc, W * 2, H * 2);
             let previous = SelectObject(big, large);
             s.status = "Offline design   ·   Example layout".into();
-            for i in 0..13 {
+            let frames = if std::env::var_os("APEX_ANIMATION").is_some() {
+                75
+            } else {
+                15
+            };
+            for i in 0..frames {
                 s.tab = i % 4;
                 if i >= 9 {
                     s.scenes = true;
                     s.tab = 0;
-                    s.panel = i - 9;
+                    s.panel = (i - 9) % 4;
+                    if i == 13 {
+                        s.gallery = Some((false, 0, Instant::now()));
+                        s.hover = Some(Action::Choose(5));
+                    }
                     s.studio.scene.kind = 3;
                     s.studio.scene.base = if i == 12 { 8 } else { 2 };
                     s.studio.scene.idle = 1;
                     s.elapsed = 280;
                     s.events.hit(0, 10);
                     s.status = "Example scene   ·   Local preview".into();
+                }
+                if i == 14 {
+                    s.gallery = None;
+                    s.panel = 0;
+                    s.hover = None;
+                    sample_track(s);
+                    s.tracks = true;
+                    s.node = 1;
+                }
+                if i >= 15 {
+                    s.tracks = false;
+                    s.glow = true;
+                    s.panel = 1;
+                    s.studio = studio::INITIAL;
+                    s.studio.scene.base = 2;
+                    s.studio.scene.kind = 3;
+                    s.studio.scene.duration = 10;
+                    s.studio.scene.radius = 16;
+                    s.elapsed = (i - 15) as u64 * 100;
+                    s.events = scene::Events::default();
+                    for (at, id) in [(500, 10), (2500, 26), (4500, 15)] {
+                        if at <= s.elapsed {
+                            s.events.hit(at, id);
+                        }
+                    }
+                    s.playing = Some(Instant::now());
                 }
                 if i == 7 {
                     s.status = "Example profiles".into();

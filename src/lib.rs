@@ -8,12 +8,14 @@ pub fn matches_board(vid: u16, pid: u16, page: u16, usage: u16, path: &str) -> b
 pub fn rgb(colors: &Colors) -> [u8; 643] {
     let mut out = [0; 643];
     out[1] = 0x3a;
-    out[2] = 112;
-    let ids = (4..=100)
-        .chain(224..=231)
-        .chain([240])
-        .chain(135..=139)
-        .chain([251]);
+    // Exact 4.16.8 Nordic GG frame. ISO and wide keys follow the modifiers.
+    out[2] = 105;
+    let ids = (4..=39)
+        .chain(41..=43)
+        .chain(45..=48)
+        .chain(51..=99)
+        .chain(224..=229)
+        .chain([231, 240, 44, 40, 50, 100, 230]);
     for (i, id) in ids.enumerate() {
         let [_, r, g, b] = colors[id as usize].to_be_bytes();
         out[3 + i * 4..7 + i * 4].copy_from_slice(&[id, r, g, b]);
@@ -63,7 +65,6 @@ pub fn layout() -> Vec<Key> {
     row(0, 26, "F5 F6 F7 F8", &[62, 63, 64, 65], &[]);
     row(0, 44, "F9 F10 F11 F12", &[66, 67, 68, 69], &[]);
     row(0, 62, "Prt Scr Pause", &[70, 71, 72], &[]);
-    row(0, 88, "▶", &[251], &[]);
     row(
         1,
         0,
@@ -137,15 +138,25 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen.iter().filter(|x| **x).count(), 106);
+        assert_eq!(seen.iter().filter(|x| **x).count(), 105);
         assert!(seen[100] && seen[50] && !seen[49]);
         let frame = rgb(&[0x1ac7ff; 256]);
-        assert_eq!(&frame[..7], &[0, 58, 112, 4, 26, 199, 255]);
-        for chunk in frame[3..451].as_chunks::<4>().0 {
-            seen[chunk[0] as usize] = false;
+        assert_eq!(&frame[..7], &[0, 58, 105, 4, 26, 199, 255]);
+        for chunk in frame[3..423].as_chunks::<4>().0 {
+            assert!(std::mem::take(&mut seen[chunk[0] as usize]));
         }
         assert!(!seen.contains(&true));
-        assert!(frame[451..].iter().all(|v| *v == 0));
+        let ids: Vec<_> = frame[3..423]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| c[0])
+            .collect();
+        assert_eq!(
+            &ids[92..],
+            &[224, 225, 226, 227, 228, 229, 231, 240, 44, 40, 50, 100, 230]
+        );
+        assert!(frame[423..].iter().all(|v| *v == 0));
     }
     #[test]
     fn display_boundaries() {

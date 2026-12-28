@@ -195,8 +195,9 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let mut b = b"APC1610v3".to_vec();
+        let mut b = b"APC1610v4".to_vec();
         self.scene.encode(&mut b);
+        self.scene.encode_edits(&mut b);
         b.push(self.brightness);
         for i in 0..3 {
             b.extend([
@@ -219,7 +220,11 @@ impl Studio {
             s.layers[0] = colors;
             return Some((s, pixels));
         }
-        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v3") {
+        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
+            s.scene = crate::scene::Scene::decode(&mut tail)?;
+            s.scene.decode_edits(&mut tail)?;
+            tail
+        } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v3") {
             s.scene = crate::scene::Scene::decode(&mut tail)?;
             tail
         } else {
@@ -264,6 +269,17 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn static_output_does_not_pulse() {
+        for c in [0xff646e, 0] {
+            let mut st = INITIAL;
+            st.layers[0].fill(c);
+            let expected = crate::rgb(&[c; 256]);
+            for ms in (0..=12000).step_by(50) {
+                assert_eq!(crate::rgb(&st.at(ms)), expected);
+            }
+        }
+    }
+    #[test]
     fn scene_round_trip() {
         let mut st = INITIAL;
         st.scene.kind = 3;
@@ -272,6 +288,10 @@ mod tests {
         st.scene.base = 8;
         let bytes = st.encode(&[77; 640]);
         assert_eq!(Studio::decode(&bytes), Some((st, [77; 640])));
+        let mut legacy = b"APC1610v3".to_vec();
+        st.scene.encode(&mut legacy);
+        legacy.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
+        assert_eq!(Studio::decode(&legacy), Some((st, [77; 640])));
         let mut old = b"APC1610v2".to_vec();
         old.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
         assert_eq!(Studio::decode(&old), Some((INITIAL, [77; 640])));

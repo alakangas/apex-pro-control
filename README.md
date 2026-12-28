@@ -8,7 +8,7 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it locally, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
-Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Version 1 and 2 designs still open. New designs use version 3 and require preview 5 or later.
+Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Versions 1 through 3 still open. New designs use version 4 and require preview 6 or later. A legacy media-button gradient origin maps to the adjacent numpad minus key.
 
 **Motion effects** animates a layer with a 1–16 second cycle. Try breathing, horizontal or vertical sweeps and radial ripples. Preview, pause or step by 0.1 seconds locally. **Apply one frame** sends a still. **Play on keyboard** starts a temporary session targeting 20 frames per second. During playback committed colour edits go live. Stop playback before opening files or making other device changes. Stopping, leaving Lighting or closing the app requests a return to onboard RGB. Reconnect USB if interrupted. [Motion controls](docs/motion.png)
 
@@ -18,7 +18,13 @@ Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals l
 
 ![Reactive lighting controls](docs/reactive.png)
 
-Open **Lighting → Scenes & reactions**. Choose a Base, then select **Reactive → Ripple** and press a key. Click the layout to try a simulated event. **Preview** animates locally. **Play on keyboard** starts temporary USB output with GG and other controllers closed.
+Open **Lighting → Scenes & reactions**. Choose a Base, then select **Reactive → Ripple** and press a key. Click the layout to try a simulated event. **Play preview** animates locally. Drag the timeline to pause and inspect a moment, then advance by 0.1 seconds or resume. Toggle **Full colour** to fill the keycaps. **Play on keyboard** starts temporary USB output with GG and other controllers closed.
+
+Click the scene name in Base or Idle to browse nine animated thumbnails per page. Hover over one to preview it across the layout. Click to choose it or press Esc to cancel. Browsing is local and requires USB playback to be stopped.
+
+![Animated scene gallery](docs/gallery.png)
+
+Imported scenes with editable tracks show **Edit tracks**. Switch between foreground, mask and background tracks, adjust timing, drag stops along the gradient and edit colours or mask values. Changes stay in your design. [Track editor](docs/tracks.png)
 
 - **Base** combines a spatial recipe with the painted design. Use Painted layers to return to the manual layout.
 - **Reactive** offers per-key Fade, row Line, radial Ripple and whole-area Flash. Set colour, duration, repetitions, travel range and strength. Flash can affect many keys at once.

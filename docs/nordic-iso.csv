@@ -15,7 +15,6 @@ usage_hex,label,row,x_quarter_pitch,width_quarter_pitch,height_rows,actuation_ed
 0x46,Prt,0,62,4,1,false
 0x47,Scr,0,66,4,1,false
 0x48,Pause,0,70,4,1,false
-0xFB,▶,0,88,4,1,false
 0x35,§,1,0,4,1,true
 0x1E,1,1,4,4,1,true
 0x1F,2,1,8,4,1,true

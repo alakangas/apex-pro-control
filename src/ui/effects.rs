@@ -139,7 +139,7 @@ impl App {
             );
         }
     }
-    fn recipe_name(&self, id: u8) -> String {
+    pub(super) fn recipe_name(&self, id: u8) -> String {
         if id < 9 {
             return scene::BUILTINS[id as usize].into();
         }
@@ -181,6 +181,11 @@ impl App {
         self.button(p, (x + 204, y, 32, 32), "+", Action::Knob(i, 1), false);
     }
     pub(super) fn scene_editor(&mut self, p: &Paint) {
+        if self.tracks && self.track_data().is_some() {
+            self.track_editor(p);
+            return;
+        }
+        self.tracks = false;
         let a = self.studio.scene;
         for rect in [
             (36, 430, 200, 197),
@@ -286,9 +291,13 @@ impl App {
             } else {
                 self.recipe_name(id)
             };
+            let has_tracks = id >= 9 && self.track_data().is_some();
+            if has_tracks {
+                self.button(p, (630, 446, 137, 39), "Edit tracks", Action::Tracks, false);
+            }
             self.button(
                 p,
-                (265, 446, 502, 39),
+                (265, 446, if has_tracks { 355 } else { 502 }, 39),
                 &format!("{name}      ▾"),
                 Action::Recipe(idle),
                 false,
@@ -358,113 +367,6 @@ impl App {
             Action::TryHit,
             false,
         );
-        self.button(
-            p,
-            (36, 638, 155, 41),
-            if self.playing.is_some() {
-                "Pause"
-            } else {
-                "Preview"
-            },
-            Action::Play,
-            false,
-        );
-        self.button(p, (202, 638, 106, 41), "+0.1 s", Action::StepTime, false);
-        self.button(p, (319, 638, 110, 41), "Restart", Action::Restart, false);
-        p.label(
-            (445, 638, 347, 41),
-            if self.stream.is_some() {
-                "Live output   ·   Esc stops"
-            } else if self.panel == 1 {
-                "Press keys or click the layout to test"
-            } else {
-                "Local preview   ·   No USB output"
-            },
-            15,
-            DIM,
-            true,
-        );
-        self.button(
-            p,
-            (807, 638, 237, 41),
-            if self.stream.is_some() {
-                "Stop playback"
-            } else {
-                "Play on keyboard"
-            },
-            Action::Stream,
-            true,
-        );
-    }
-}
-pub(super) unsafe fn recipe_menu(h: HWND, idle: bool) {
-    let menu = CreatePopupMenu();
-    if menu.is_null() {
-        return;
-    }
-    APP.with_borrow(|s| {
-        let current = if idle {
-            s.studio.scene.idle
-        } else {
-            s.studio.scene.base
-        };
-        for id in 0..9 + s.library.entries.len() {
-            let label = if idle && id == 0 {
-                "No idle change".into()
-            } else {
-                s.recipe_name(id as u8).replace('&', "&&")
-            };
-            let flags = if current as usize == id {
-                MF_CHECKED
-            } else {
-                0
-            } | if id > 0 && id % 12 == 0 {
-                MF_MENUBARBREAK
-            } else {
-                0
-            };
-            AppendMenuW(menu, flags, id + 1, wide(&label).as_ptr());
-        }
-    });
-    let (f, x, y) = viewport(h);
-    let mut pos = POINT {
-        x: x + (265. * f) as i32,
-        y: y + (445. * f) as i32,
-    };
-    ClientToScreen(h, &mut pos);
-    let choice = TrackPopupMenu(
-        menu,
-        TPM_RETURNCMD | TPM_NONOTIFY,
-        pos.x,
-        pos.y,
-        0,
-        h,
-        null_mut(),
-    );
-    DestroyMenu(menu);
-    if choice > 0 {
-        APP.with_borrow_mut(|s| {
-            s.checkpoint();
-            let id = (choice - 1) as u8;
-            let a = &mut s.studio.scene;
-            if idle {
-                a.idle = id;
-            } else {
-                a.base = id;
-            }
-            a.library = if a.base >= 9 || a.idle >= 9 {
-                s.library.id
-            } else {
-                [0; 16]
-            };
-            s.events = scene::Events {
-                idle: idle && id != 0,
-                ..Default::default()
-            };
-            s.elapsed = 0;
-            s.playing = Some(Instant::now());
-            SetTimer(h, 2, 50, None);
-            s.status = "Scene selected. Save design to keep it.".into();
-        })
+        self.transport(p);
     }
 }

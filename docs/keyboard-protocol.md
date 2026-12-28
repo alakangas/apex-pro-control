@@ -25,7 +25,7 @@ Only USB interface 1, vendor collection FFC0:0001. Windows input and output leng
 | Operation | Report | Data after ID | Response / evidence |
 |---|---|---|---|
 | Keyboard and LED versions | Output | 90 00 or 90 01 | ASCII version in input payload, physically tested |
-| Direct lighting | Feature | 3A, count 70 hex, then 112 tuples of usage and RGB | Temporary frame, transfer tested |
+| Direct lighting | Feature | 3A, count 69 hex, then 105 ordered tuples of usage and RGB, then 220 zeros | Temporary frame, transfer tested |
 | Release lighting | Output | 3B | Return control to firmware, transfer tested |
 | OLED | Feature | 61, 640 bytes, 00 | 128 by 40 pixels, row-major, most significant bit first, documented |
 | Brightness query | Output | A3 | No reliable response established for this unit |
