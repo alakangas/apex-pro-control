@@ -15,6 +15,7 @@ pub(super) enum Menu {
     Number(usize),
     Idle,
     Delay,
+    Timing(bool),
 }
 const MOTION: [&str; 5] = ["Steady", "Breathe", "Sweep across", "Sweep down", "Ripple"];
 const REACTION: [&str; 5] = ["Off", "Fade", "Line", "Ripple", "Flash"];
@@ -103,8 +104,8 @@ impl App {
         let l = self.studio.layer(self.slot);
         let a = &l.scene;
         [
-            a.speed, a.scale, a.duration, a.repeat, a.radius, a.strength, a.timeout, 0, a.opacity,
-            a.width, l.period,
+            a.speed, a.scale, 0, a.repeat, a.radius, a.strength, a.timeout, 0, a.opacity, a.width,
+            l.period,
         ][i]
     }
     fn choices(&self, menu: Menu) -> Choices {
@@ -184,6 +185,18 @@ impl App {
                     ));
                 }
                 out
+            }
+            Timing(delay) => {
+                let current = if delay { a.delay_ms } else { a.duration_ms };
+                [
+                    0, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 75, 80, 90, 100, 125, 150, 175,
+                    200, 250, 300, 400, 500, 600, 700, 800, 900, 1000, 1250, 1500, 2000, 2500,
+                    3000,
+                ]
+                .into_iter()
+                .filter(|&v| delay || v > 0)
+                .map(|v| (format!("{v} ms"), Action::Timing(delay, v), v == current))
+                .collect()
             }
             Delay => [5, 10, 15, 30, 45, 60, 90, 120, 180, 240]
                 .into_iter()
@@ -597,6 +610,7 @@ impl App {
             }
             for (j, (title, i)) in [
                 ("Duration", 2),
+                ("Delay", 7),
                 ("Repeat", 3),
                 ("Strength", 5),
                 ("Range", 4),
@@ -605,12 +619,22 @@ impl App {
             .into_iter()
             .enumerate()
             {
-                if j >= 3 && !matches!(a.kind, 2 | 3) {
+                if j >= 4 && !matches!(a.kind, 2 | 3) {
                     break;
                 }
-                let x = 52 + j as i32 * 128;
-                p.label((x, 723, 119, 24), title, 13, DIM, false);
-                self.value(p, x, 747, 118, i);
+                let x = 52 + j as i32 * 106;
+                p.label((x, 723, 100, 24), title, 13, DIM, false);
+                if matches!(i, 2 | 7) {
+                    let v = if i == 2 { a.duration_ms } else { a.delay_ms };
+                    self.dropdown(
+                        p,
+                        (x, 747, 101, 31),
+                        &format!("{v} ms"),
+                        Menu::Timing(i == 7),
+                    );
+                } else {
+                    self.value(p, x, 747, 101, i);
+                }
             }
         }
         p.fill((702, 653, 1, 117), 0x363743, 0);
@@ -619,12 +643,46 @@ impl App {
             .enumerate()
         {
             let y = 647 + j as i32 * 48;
-            p.label((722, y, 105, 32), title, 15, DIM, false);
+            p.label((715, y, 81, 32), title, 15, DIM, false);
             if j == 0 {
-                self.dropdown(p, (827, y, 200, 32), EDGE[a.edge as usize], Menu::Edge);
+                self.dropdown(
+                    p,
+                    (798, y, if a.kind == 0 { 229 } else { 102 }, 32),
+                    EDGE[a.edge as usize],
+                    Menu::Edge,
+                );
             } else {
-                self.keys_menu(p, (827, y, 200, 32), if j == 1 { 4 } else { 1 });
+                self.keys_menu(
+                    p,
+                    (798, y, if a.kind == 0 { 229 } else { 102 }, 32),
+                    if j == 1 { 4 } else { 1 },
+                );
             }
+        }
+        if a.kind != 0 {
+            let value = a.curve.unwrap_or(0);
+            let name = match a.curve {
+                None if matches!(a.kind, 2 | 3) => "Wave".into(),
+                Some(v) if v < 0 => format!("Fast {}%", -v),
+                Some(v) if v > 0 => format!("Slow {v}%"),
+                _ => "Linear".into(),
+            };
+            p.label((911, 640, 120, 28), "Fade curve", 14, DIM, true);
+            p.fill((913, 670, 116, 53), BG, 9);
+            for j in 0..110 {
+                let y = (a.envelope(j as f32 / 109.) * 43.).round() as i32;
+                p.fill((916 + j, 718 - y, 1, y + 1), 0x302a49, 0);
+                p.fill((916 + j, 716 - y, 1, 3), MINT, 0);
+            }
+            p.label((911, 724, 120, 24), &name, 14, INK, true);
+            p.fill((918, 762, 106, 4), 0x494958, 3);
+            p.fill((969, 758, 3, 12), DIM, 1);
+            p.fill(
+                (911 + (value as i32 + 100) * 106 / 200, 757, 14, 14),
+                MINT,
+                14,
+            );
+            self.controls.push(((908, 669, 126, 109), Action::Level(2)));
         }
     }
     fn brush_controls(&mut self, p: &Paint) {

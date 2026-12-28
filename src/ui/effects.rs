@@ -63,6 +63,9 @@ impl App {
                 }))
         {
             self.events.event(self.time(), id, !down);
+            if self.gallery.is_none() {
+                self.mirror(None);
+            }
         }
         self.held[id] = down;
     }

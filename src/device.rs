@@ -6,12 +6,42 @@ pub struct Sweep {
     pub board: [u8; 32],
     pub values: [u16; 256],
 }
+pub struct PlaybackFrame {
+    pub colours: Colors,
+    pub motion: Option<Motion>,
+}
+pub struct Motion {
+    pub design: studio::Studio,
+    pub library: std::sync::Arc<scene::Library>,
+    pub events: scene::Events,
+    pub at: u64,
+    pub clock: std::time::Instant,
+}
+impl From<Colors> for PlaybackFrame {
+    fn from(colours: Colors) -> Self {
+        Self {
+            colours,
+            motion: None,
+        }
+    }
+}
+impl Motion {
+    fn sample(&self) -> Colors {
+        self.design.render(
+            self.at + self.clock.elapsed().as_millis() as u64,
+            &self.library,
+            &self.events,
+        )
+    }
+}
 pub enum Request {
+    #[cfg(test)]
+    Cadence,
     Detect,
     Hall {
         tx: std::sync::mpsc::SyncSender<Sweep>,
     },
-    Playback(std::sync::mpsc::Receiver<Colors>),
+    Playback(std::sync::mpsc::Receiver<PlaybackFrame>),
     Preview {
         reapply: bool,
         map: Box<preview::Map>,
@@ -87,6 +117,39 @@ fn conflicts() -> Result<(), String> {
     }
     Ok(())
 }
+// A process snapshot can block for longer than an entire reaction frame.
+// Dropping the sender stops the watchdog, including on an early USB error.
+struct ConflictWatch {
+    _stop: std::sync::mpsc::Sender<()>,
+    error: std::sync::mpsc::Receiver<String>,
+}
+impl ConflictWatch {
+    fn start() -> Self {
+        use std::{sync::mpsc, time::Duration};
+        let (stop, waiting) = mpsc::channel();
+        let (report, error) = mpsc::channel();
+        std::thread::spawn(move || {
+            while matches!(
+                waiting.recv_timeout(Duration::from_millis(500)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                if let Err(e) = conflicts() {
+                    let _ = report.send(e);
+                    break;
+                }
+            }
+        });
+        Self { _stop: stop, error }
+    }
+    fn check(&self) -> Result<(), String> {
+        use std::sync::mpsc::TryRecvError;
+        match self.error.try_recv() {
+            Ok(e) => Err(e),
+            Err(TryRecvError::Disconnected) => Err("Controller check unavailable.".into()),
+            Err(TryRecvError::Empty) => Ok(()),
+        }
+    }
+}
 #[derive(Debug)]
 pub enum Reply {
     Reapplied,
@@ -126,6 +189,15 @@ pub fn run(action: Request) -> Result<Reply, String> {
         .map_err(|_| "Cannot open the keyboard. Close other controllers and refresh.")?;
     match action {
         Request::Detect => unreachable!(),
+        #[cfg(test)]
+        Request::Cadence => {
+            let result = measure_reports(&device);
+            if device.write(&restore()).ok() != Some(65) {
+                return Err("Reconnect USB to restore onboard lighting.".into());
+            }
+            result?;
+            return Ok(Reply::Message("RGB test complete.".into()));
+        }
         Request::Firmware | Request::Slots | Request::Hall { .. } | Request::Preview { .. } => {
             let read = |led| -> Result<String, String> {
                 if device
@@ -205,27 +277,18 @@ pub fn run(action: Request) -> Result<Reply, String> {
             )));
         }
         Request::Playback(frames) => {
-            use std::time::{Duration, Instant};
-            let mut last_check = Instant::now();
+            let watch = ConflictWatch::start();
             let mut sent = false;
-            let mut last = None;
-            let playback = (|| -> Result<(), String> {
-                while let Ok(colors) = frames.recv_timeout(Duration::from_secs(2)) {
-                    if last_check.elapsed() >= Duration::from_millis(500) {
-                        conflicts()?;
-                        last_check = Instant::now();
-                    }
-                    if last.as_ref() == Some(&colors) {
-                        continue;
-                    }
-                    last = Some(colors);
+            let playback = play_rgb(
+                frames,
+                || watch.check(),
+                |colors| {
                     sent = true;
                     device
                         .send_feature_report(&rgb(&colors))
-                        .map_err(|_| "Playback transfer failed.")?;
-                }
-                Ok(())
-            })();
+                        .map_err(|_| "Playback transfer failed.".to_string())
+                },
+            );
             if sent && device.write(&restore()).ok() != Some(65) {
                 return Err("Playback stopped. Reconnect USB to restore onboard lighting.".into());
             }
@@ -379,7 +442,8 @@ fn physical_motion() {
     scene.layer_mut(0).period = 2;
     scene.brightness = 22;
     for n in 0..40 {
-        tx.send(scene.at(n * 50)).expect("Playback ended early");
+        tx.send(scene.at(n * 50).into())
+            .expect("Playback ended early");
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(tx);
@@ -411,7 +475,7 @@ fn physical_reactions() {
             scene.slot_mut(0).kind = 1;
             events.hit(i * 50, 26);
         }
-        tx.send(scene.render(i * 50, &lib, &events)).unwrap();
+        tx.send(scene.render(i * 50, &lib, &events).into()).unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(tx);
@@ -578,4 +642,262 @@ fn physical_sweeps() {
     );
     assert_eq!(count, 100);
     assert!(keys.iter().all(|k| valid[k.id]));
+}
+
+#[test]
+#[ignore = "Physical 1610 only. Brief low-brightness RGB throughput check, then restore onboard RGB."]
+fn physical_rgb_cadence() {
+    run(Request::Cadence).unwrap();
+}
+
+#[cfg(test)]
+fn measure_reports(device: &hidapi::HidDevice) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    // Only the low bit of the A key changes, with other keys held at dim blue.
+    let mut keys = [0x101822; 256];
+    let a = rgb(&keys);
+    keys[4] ^= 1;
+    let b = rgb(&keys);
+    assert_ne!(a, b);
+    let send = |i: usize| {
+        device
+            .send_feature_report(if i.is_multiple_of(2) { &a } else { &b })
+            .map_err(|e| e.to_string())
+    };
+    send(1)?;
+    std::thread::sleep(Duration::from_millis(100));
+    let watch = ConflictWatch::start();
+    for rate in [60usize, 120, 240, 500, 1000, 0] {
+        conflicts()?;
+        let mut samples = Vec::new();
+        let mut intervals = Vec::new();
+        let start = Instant::now();
+        let mut previous = start;
+        let mut late = 0;
+
+        let mut i = 0;
+        loop {
+            if rate > 0 {
+                let target = start + Duration::from_secs_f64(i as f64 / rate as f64);
+                std::thread::sleep(target.saturating_duration_since(Instant::now()));
+            }
+            watch.check()?;
+            let at = Instant::now();
+            send(i)?;
+            let end = Instant::now();
+            samples.push((end - at).as_micros());
+            if i > 0 {
+                intervals.push((end - previous).as_micros());
+            }
+            previous = end;
+            i += 1;
+            if rate > 0 && start.elapsed().as_secs_f64() > i as f64 / rate as f64 {
+                late += 1;
+            }
+            if rate == 0 && (i >= 512 || start.elapsed() >= Duration::from_millis(750))
+                || rate > 0 && (i >= rate * 2 || start.elapsed() >= Duration::from_secs(2))
+            {
+                break;
+            }
+        }
+        let seconds = start.elapsed().as_secs_f64();
+        let stats = |v: &mut Vec<u128>| {
+            v.sort_unstable();
+            [50, 95, 99, 100].map(|p| {
+                v.get(v.len().saturating_sub(1) * p / 100)
+                    .copied()
+                    .unwrap_or(0)
+            })
+        };
+        println!(
+            "target={rate} reports={i} elapsed={seconds:.4}s mean={:.1}/s late={late} HID_us={:?} gap_us={:?}",
+            i as f64 / seconds,
+            stats(&mut samples),
+            stats(&mut intervals)
+        );
+    }
+    // End-to-end scheduler check. Only A fades, once, against a dim background.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let mut design = studio::Studio::default();
+    design.layer_mut(0).paint = [0x101822; 256];
+    let a = design.slot_mut(0);
+    a.kind = 1;
+    a.tint = 0x94a2af;
+    a.duration_ms = 1000;
+    let mut events = scene::Events::default();
+    events.hit(0, 4);
+    let start = Instant::now();
+    let motion = Motion {
+        design,
+        events,
+        at: 0,
+        clock: start,
+        library: Default::default(),
+    };
+    tx.send(PlaybackFrame {
+        colours: motion.sample(),
+        motion: Some(motion),
+    })
+    .map_err(|e| e.to_string())?;
+    let mut done = Some(tx);
+    let mut times = Vec::new();
+    play_rgb(
+        rx,
+        || watch.check(),
+        |colours| {
+            device
+                .send_feature_report(&rgb(&colours))
+                .map_err(|e| e.to_string())?;
+            times.push(start.elapsed().as_micros());
+            if colours[4] == 0x101822 {
+                done.take();
+            }
+            Ok(())
+        },
+    )?;
+    if done.is_some() || times.len() < 2 {
+        return Err("Scheduler did not finish fade".into());
+    }
+    let mut gaps: Vec<_> = times.windows(2).map(|p| p[1] - p[0]).collect();
+    gaps.sort_unstable();
+    println!(
+        "Actual 1 s fade: {} reports, median/maximum gap {} / {} us",
+        times.len(),
+        gaps[gaps.len() / 2],
+        gaps[gaps.len() - 1]
+    );
+    Ok(())
+}
+
+fn play_rgb(
+    frames: std::sync::mpsc::Receiver<PlaybackFrame>,
+    mut check: impl FnMut() -> Result<(), String>,
+    mut send: impl FnMut(Colors) -> Result<(), String>,
+) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let mut last = None;
+
+    let mut animation: Option<Motion> = None;
+    let mut next = Instant::now();
+    let mut heartbeat = next;
+    let mut fast = false;
+    loop {
+        let wait = if animation.is_some() {
+            next.saturating_duration_since(Instant::now())
+        } else {
+            Duration::from_secs(2)
+        };
+        // The channel timeout can round up to a 15.6 ms Windows clock tick.
+        // Sleep in short interruptible slices only while a reaction is active.
+        let received = if fast {
+            use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
+            loop {
+                match frames.try_recv() {
+                    Ok(v) => break Ok(v),
+                    Err(TryRecvError::Disconnected) => break Err(RecvTimeoutError::Disconnected),
+                    Err(TryRecvError::Empty) => {}
+                }
+                let remaining = next.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Err(RecvTimeoutError::Timeout);
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            }
+        } else {
+            frames.recv_timeout(wait)
+        };
+        let fresh = received.is_ok();
+        let colors = match received {
+            Ok(frame) => {
+                heartbeat = Instant::now();
+                animation = frame.motion;
+                frame.colours
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                if heartbeat.elapsed() < Duration::from_secs(2) =>
+            {
+                let Some(motion) = animation.as_ref() else {
+                    break;
+                };
+                motion.sample()
+            }
+            Err(_) => break,
+        };
+        if let Some(motion) = &animation {
+            let time = motion.at + motion.clock.elapsed().as_millis() as u64;
+            fast = motion
+                .events
+                .hits
+                .last()
+                .is_some_and(|hit| time.saturating_sub(hit.at) < motion.design.lifetime());
+            let period = Duration::from_micros(if fast { 8333 } else { 33333 });
+            let now = Instant::now();
+            next = if fresh || next + period <= now {
+                now + period
+            } else {
+                next + period
+            };
+        } else {
+            fast = false;
+        }
+
+        check()?;
+        if last.as_ref() == Some(&colors) {
+            continue;
+        }
+        last = Some(colors);
+        send(colors)?;
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "Time the actual mirror scheduler against a simulated 1 ms transport."]
+fn mirror_cadence() {
+    use std::{sync::mpsc, time::Instant};
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut design = studio::Studio::default();
+    design.slot_mut(0).kind = 1;
+    design.slot_mut(0).duration_ms = 1000;
+    design.slot_mut(0).tint = 0;
+    design.layer_mut(0).paint = [0xffffff; 256];
+    let mut events = scene::Events::default();
+    events.hit(0, 4);
+    let start = Instant::now();
+    let motion = Motion {
+        design,
+        events,
+        at: 0,
+        clock: start,
+        library: Default::default(),
+    };
+    tx.send(PlaybackFrame {
+        colours: motion.sample(),
+        motion: Some(motion),
+    })
+    .unwrap();
+    let mut times = vec![];
+    let mut done = Some(tx);
+    play_rgb(
+        rx,
+        || Ok(()),
+        |colours| {
+            times.push(start.elapsed().as_micros());
+            if colours[4] == 0xffffff {
+                done.take();
+            }
+            std::thread::sleep(std::time::Duration::from_micros(1060));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut gaps: Vec<_> = times.windows(2).map(|p| p[1] - p[0]).collect();
+    gaps.sort_unstable();
+    println!(
+        "{} updates over {:?} us, median gap {} us, max {} us",
+        times.len(),
+        times.last(),
+        gaps[gaps.len() / 2],
+        gaps.last().unwrap()
+    );
+    assert!(done.is_none());
 }

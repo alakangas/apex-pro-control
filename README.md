@@ -14,13 +14,13 @@ Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same
 
 Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, press **F2** to rename, or use the tools under the stack to move, duplicate or remove it. Scroll over the list for more layers. The eye controls visibility. **Solo** isolates a layer and **Select keys** recalls its coverage. Erase exposes lower layers. Painting black with Normal blending at full opacity turns the LEDs off.
 
-**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 12 opens versions 1–9. Designs with brush settings or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
+**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 12 opens versions 1–9. Designs with brush settings, precision reaction timing or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
 
 **Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
-**Motion** sits beside Colour. Choose a breathing effect, sweep or ripple, then set the cycle and direction. Layer opacity affects only that layer. Keyboard brightness scales the final frame. Play, pause, restart, drag the timeline or step forward by 0.1 seconds.
+**Motion** sits beside Colour. Choose a breathing effect, sweep or ripple, then set the cycle and direction. Layer opacity affects only that layer. Keyboard brightness scales the final frame. Play, pause, restart, drag the timeline or step forward by 10 ms.
 
-**Mirror keyboard** sends the displayed colours to the device, including temporary colour changes, gallery auditions and Solo. Close other lighting controllers first. Pausing freezes the timeline while edits still reach the keyboard. Output targets 20 frames per second and skips unchanged frames. Turn mirroring off before opening another design. Switching it off, leaving Lighting or closing the app requests a return to onboard RGB. The **•••** menu also offers a one-time still and onboard restore. Reconnect USB if interrupted.
+**Mirror keyboard** sends the displayed colours to the device, including temporary colour changes, gallery auditions and Solo. Close other lighting controllers first. Pausing freezes the timeline while edits still reach the keyboard. USB playback samples active reactions at a target of 120 updates per second and skips unchanged frames. The firmware may display fewer updates. [Timing measurements](docs/rgb-timing.md) Turn mirroring off before opening another design. Switching it off, leaving Lighting or closing the app requests a return to onboard RGB. The **•••** menu also offers a one-time still and onboard restore. Reconnect USB if interrupted.
 
 **Ctrl+S** saves, **Ctrl+O** opens and **Ctrl+Z** undoes. **Ctrl+Y** redoes display edits. **Ctrl+A** selects all lighting keys.
 
@@ -41,6 +41,8 @@ Use **Blend** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Differ
 For a ripple that starts on WASD and travels over the whole board, select **WASD** above the keyboard. Choose **Reaction → Ripple**, **Start on → Press**, **From keys → Use selected keys** and **Light up → Use all keys**. Click **Test** to simulate the event or press a trigger key while playing. You can also start a reaction on release or both edges. [Key assignments](docs/triggers.png)
 
 Fade affects the pressed key, Line sweeps along an axis, Ripple spreads outwards and Flash lights the assigned area. Choose solid, two colours or a gradient, then set the blend, duration, repetitions and strength. Line and Ripple also have range and width. A gradient reaction follows the same five colour stops as the layer’s gradient. Editing a shared stop changes both. [Reaction settings](docs/dynamics.png)
+
+**Duration** runs from 10 to 3,000 ms per repeat. **Delay** runs from 0 to 3,000 ms before the first repeat. Use a dropdown for common times, scroll over either field for 1 ms steps or hold Shift while scrolling for 10 ms. Drag **Fade curve** left for a fast initial drop, centre for linear decay or right for a longer hold. The graph shows remaining intensity. The wheel adjusts it by one point. Wave speed and gradient progression still follow elapsed time. Try 120 ms for a short visible fade. Very short effects can fall between firmware updates.
 
 ## Keyboard idle
 

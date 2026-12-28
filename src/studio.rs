@@ -254,7 +254,7 @@ impl Studio {
         (0..self.count())
             .map(|i| {
                 let a = self.slot(i);
-                a.duration as u64 * 100 * a.repeat as u64
+                a.duration_ms as u64 * a.repeat as u64 + a.delay_ms as u64
             })
             .max()
             .unwrap_or(0)
@@ -345,7 +345,13 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let extended = self.idle.is_some() || self.stack.iter().any(|l| l.brush.is_some());
+        let extended = self.idle.is_some()
+            || self.stack.iter().any(|l| {
+                l.brush.is_some()
+                    || !l.scene.duration_ms.is_multiple_of(100)
+                    || l.scene.delay_ms != 0
+                    || l.scene.curve.is_some()
+            });
         let mut b = if extended {
             let (delay, level) = self.idle.unwrap_or((0, 100));
             let mut b = b"APC1610v9".to_vec();
@@ -368,6 +374,9 @@ impl Studio {
             ]);
             b.extend(layer.name.as_bytes());
             if extended {
+                b.extend(a.duration_ms.to_le_bytes());
+                b.extend(a.delay_ms.to_le_bytes());
+                b.push(a.curve.unwrap_or(127) as u8);
                 if let Some(brush) = layer.brush {
                     b.extend([brush.mode as u8, brush.preset as u8, brush.direction as u8]);
                     for c in brush.stops {
@@ -444,6 +453,7 @@ impl Studio {
                 return None;
             }
             for _ in 0..n {
+                let mut timing = None;
                 let mut layer = Layer::default();
                 if multi {
                     let (cfg, r) = tail.split_at_checked(2)?;
@@ -469,6 +479,18 @@ impl Studio {
                     }
                     tail = r;
                     if global {
+                        let (data, r) = tail.split_at_checked(5)?;
+                        tail = r;
+                        let duration = u16::from_le_bytes([data[0], data[1]]);
+                        let delay = u16::from_le_bytes([data[2], data[3]]);
+                        let curve = data[4] as i8;
+                        if !(10..=3000).contains(&duration)
+                            || delay > 3000
+                            || curve != 127 && !(-100..=100).contains(&curve)
+                        {
+                            return None;
+                        }
+                        timing = Some((duration, delay, (curve != 127).then_some(curve)));
                         let (&mode, r) = tail.split_first()?;
                         tail = r;
                         if mode != 255 {
@@ -540,6 +562,11 @@ impl Studio {
                     || a.blend > 2
                 {
                     return None;
+                }
+                if let Some((duration, delay, curve)) = timing {
+                    a.duration_ms = duration;
+                    a.delay_ms = delay;
+                    a.curve = curve;
                 }
                 layer.scene = a;
                 s.stack.push(Arc::new(layer));
@@ -663,7 +690,7 @@ mod tests {
         }
         assert!(st.append(a));
         st.remove(4);
-        st.slot_mut(3).duration = 30;
+        st.slot_mut(3).duration_ms = 3000;
         st.slot_mut(3).repeat = 4;
         assert_eq!(st.lifetime(), 12000);
         let mut b = st.encode(&[9; 640]);
@@ -844,4 +871,18 @@ fn keyboard_idle_obeys_activity_and_preserves_layer_timers() {
     file[10] = 0;
     file[9] = 0;
     assert!(Studio::decode(&file).is_none());
+}
+
+#[test]
+fn precise_timing_round_trip() {
+    let mut s = Studio::default();
+    let a = s.slot_mut(0);
+    a.kind = 1;
+    a.duration_ms = 37;
+    a.delay_ms = 121;
+    a.curve = Some(-53);
+    let mut bytes = s.encode(&[0; 640]);
+    assert_eq!(Studio::decode(&bytes).unwrap().0, s);
+    bytes[20] = 9;
+    assert!(Studio::decode(&bytes).is_none());
 }

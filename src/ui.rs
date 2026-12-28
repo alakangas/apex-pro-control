@@ -64,6 +64,7 @@ enum Action {
     EditTracks(usize),
     Assign(usize, Option<bool>),
     Value(usize, u8),
+    Timing(bool, u16),
     Mix(Mix),
 
     Recipe(bool),
@@ -127,7 +128,7 @@ struct App {
     panel: usize,
     slot: usize,
     solo: bool,
-    library: scene::Library,
+    library: std::sync::Arc<scene::Library>,
     events: scene::Events,
     background: bool,
     gauge: Option<hall::Gauge>,
@@ -150,7 +151,7 @@ struct App {
     playing: Option<Instant>,
     elapsed: u64,
     displayed: Colors,
-    stream: Option<mpsc::SyncSender<Colors>>,
+    stream: Option<mpsc::SyncSender<device::PlaybackFrame>>,
     stopping: bool,
     saved: studio::Studio,
     saved_pixels: [u8; 640],
@@ -182,7 +183,7 @@ thread_local! {
     static APP: RefCell<App> = RefCell::new(App {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
-        ramp_x:266,ramp_w:500,gradient_stop:1,effect_picker:false,panel:0,slot:0,solo:false,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
+        ramp_x:266,ramp_w:500,gradient_stop:1,effect_picker:false,panel:0,slot:0,solo:false,library:Default::default(),events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
         gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tilt:40,board:None,tracks:false,reaction_target:false,group:0,node:0,rename:None,row_offset:0,move_row:None,playing:None,elapsed:0,displayed:[0;256],stream:None,stopping:false,saved:studio::Studio::default(),saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::Studio::default(),brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
@@ -431,7 +432,7 @@ impl App {
             if file.take(1048577).read_to_end(&mut bytes).is_ok()
                 && let Some(lib) = scene::Library::parse(&bytes)
             {
-                self.library = lib;
+                self.library = lib.into();
             }
         }
     }
@@ -530,6 +531,8 @@ impl App {
         let hint=match self.hover {
             _ if self.picker.is_some()=>Some("Enter uses this colour. Esc cancels. Click Original to reset.".into()),
             Some(Action::Tilt(_))=>Some("Scroll over the keyboard to tilt it. Click the angle to return to 40°. Lighting stays unchanged.".into()),
+            Some(Action::Drop(Menu::Timing(_)))=>Some("Scroll for 1 ms steps or Shift + scroll for 10 ms. Very short reactions may show only one frame.".into()),
+            Some(Action::Level(2))=>Some("Drag left for fast decay or right for a longer hold. Centre is linear. Scroll to fine-tune.".into()),
             Some(Action::Drop(Menu::Idle|Menu::Delay))=>Some("After no detected key activity during playback, dim all layers or turn the lights off. A key press wakes them.".into()),
             Some(Action::Drop(Menu::Keys(4)))=>Some("Choose which keys start this reaction. Use the selection on the keyboard above.".into()),
             Some(Action::Drop(Menu::Keys(1)))=>Some("Choose which LEDs light up when a reaction starts.".into()),
@@ -629,7 +632,7 @@ impl App {
         if self.playing.is_none() {
             self.playing = Some(Instant::now());
             unsafe {
-                SetTimer(h, 2, 50, None);
+                SetTimer(h, 2, 33, None);
             }
         }
     }
@@ -697,6 +700,10 @@ impl App {
                 .map_or(self.selected[k.id] && !all, |m| m[k.id]);
         }
         self.displayed = colours;
+        self.mirror(
+            (self.gallery.is_some() || inspect.is_some() || self.playing.is_none())
+                .then_some(colours),
+        );
         let angle = self.tilt;
         if self.board.as_ref().is_none_or(|b| b.angle != angle) {
             self.board = Some(board::Board::new(angle));
@@ -731,7 +738,7 @@ impl App {
             self.paint_editor(p);
         }
     }
-    fn preview_frame(&self) -> Colors {
+    fn preview_design(&self) -> studio::Studio {
         let mut preview = self.studio.clone();
         let mut brush = self.brush;
         match self.hover {
@@ -757,6 +764,28 @@ impl App {
         if self.solo {
             preview.isolate(self.slot);
         }
+        preview
+    }
+    fn mirror(&self, still: Option<Colors>) {
+        let Some(tx) = &self.stream else { return };
+        if let Some(colours) = still {
+            let _ = tx.try_send(colours.into());
+            return;
+        }
+        let design = self.preview_design();
+        let at = self.time();
+        let clock = Instant::now();
+        let colours = design.render(at, &self.library, &self.events);
+        let motion = (self.playing.is_some() && design.animated()).then(|| device::Motion {
+            design,
+            library: self.library.clone(),
+            events: self.events.clone(),
+            at,
+            clock,
+        });
+        let _ = tx.try_send(device::PlaybackFrame { colours, motion });
+    }
+    fn preview_frame(&self) -> Colors {
         if let Some((idle, page, start)) = self.gallery {
             let id = match self.hover {
                 Some(Action::Choose(i)) => i,
@@ -775,7 +804,7 @@ impl App {
             };
             self.audition(id, idle, start.elapsed().as_millis() as u64)
         } else {
-            self.frame(&preview)
+            self.frame(&self.preview_design())
         }
     }
     fn display(&mut self, p: &Paint) {
@@ -1478,6 +1507,7 @@ impl App {
                     self.play(h);
                     self.events
                         .event(self.time(), id, self.studio.slot(self.slot).edge == 1);
+                    self.mirror(None);
                 }
                 if unsafe { GetKeyState(17) } < 0 {
                     self.selected[id] = !self.selected[id]
@@ -1639,6 +1669,16 @@ impl App {
                 self.checkpoint();
                 self.studio.slot_mut(self.slot).reverse ^= true;
             }
+            Action::Timing(delay, v) => {
+                self.checkpoint();
+                let a = self.studio.slot_mut(self.slot);
+                if delay {
+                    a.delay_ms = v.min(3000);
+                } else {
+                    a.duration_ms = v.clamp(10, 3000);
+                }
+                self.action(h, Action::TryHit);
+            }
             Action::Value(i, v) => {
                 self.checkpoint();
                 if i == 10 {
@@ -1649,7 +1689,6 @@ impl App {
                 match i {
                     0 => a.speed = v,
                     1 => a.scale = v,
-                    2 => a.duration = v,
                     3 => a.repeat = v,
                     4 => a.radius = v,
                     5 => a.strength = v,
@@ -1742,8 +1781,10 @@ impl App {
                     .filter(|k| mask[k.id])
                     .min_by_key(|k| (!self.selected[k.id], k.id != 10))
                     .map_or(10, |k| k.id);
+                self.events.hits.retain(|e| e.id != id);
                 self.events
                     .event(self.time(), id, self.studio.slot(self.slot).edge == 1);
+                self.mirror(None);
             }
             Action::Play => {
                 if self.playing.is_some() {
@@ -1763,7 +1804,7 @@ impl App {
                 if self.playing.is_some() {
                     self.pause(h);
                 }
-                self.elapsed += 100;
+                self.elapsed += 10;
             }
             Action::Effect(i) => {
                 self.checkpoint();
@@ -1786,7 +1827,7 @@ impl App {
                     self.submit(h, Request::Playback(rx));
                     self.stream = Some(tx);
                     unsafe {
-                        SetTimer(h, 2, 50, None);
+                        SetTimer(h, 2, 33, None);
                     }
                     self.status =
                         "Mirroring the preview, including temporary colour and scene changes."
@@ -1887,6 +1928,11 @@ impl App {
             }
             Action::Level(i) => {
                 self.checkpoint();
+                if i == 2 && self.focus.is_some() {
+                    self.studio.slot_mut(self.slot).curve = Some(0);
+                    self.action(h, Action::TryHit);
+                    return;
+                }
                 if self.focus.is_some() {
                     let v = if i == 0 {
                         &mut self.studio.layer_mut(self.slot).opacity
@@ -2111,8 +2157,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 s.events
                     .hits
                     .retain(|e| time.saturating_sub(e.at) < lifetime);
-                if let Some(tx) = &s.stream {
-                    let _ = tx.try_send(s.displayed);
+                if s.playing.is_none() {
+                    s.mirror(Some(s.displayed));
                 }
                 s.playing.is_some()
             }) {
@@ -2332,6 +2378,23 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             let x = ((pt.x - dx) as f32 / scale) as i32;
             let y = ((pt.y - dy) as f32 / scale) as i32;
             APP.with_borrow_mut(|s| {
+                if s.tab == 0 && s.gallery.is_none() && s.picker.is_none() {
+                    let step =
+                        ((wp >> 16) as i16).signum() * if GetKeyState(16) < 0 { 10 } else { 1 };
+                    if let Some(Action::Drop(Menu::Timing(delay))) = s.hit(x, y) {
+                        let a = s.studio.slot(s.slot);
+                        let v = if delay { a.delay_ms } else { a.duration_ms };
+                        s.action(h, Action::Timing(delay, v.saturating_add_signed(step)));
+                        return;
+                    }
+                    if s.hit(x, y) == Some(Action::Level(2)) {
+                        s.checkpoint();
+                        let a = s.studio.slot_mut(s.slot);
+                        a.curve = Some((a.curve.unwrap_or(0) as i16 + step).clamp(-100, 100) as i8);
+                        s.action(h, Action::TryHit);
+                        return;
+                    }
+                }
                 if s.tab == 0
                     && s.gallery.is_none()
                     && s.picker.is_none()
@@ -2487,6 +2550,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                             s.selected[id] = !(ctrl && original[id]);
                         }
                     }
+                } else if s.level == Some(2) {
+                    let v = (((x - 918).clamp(0, 106) * 200 + 53) / 106 - 100) as i8;
+                    s.studio.slot_mut(s.slot).curve = Some(if v.abs() <= 3 { 0 } else { v });
                 } else if let Some(i) = s.level {
                     let (start, width) = if i == 0 { (1082, 234) } else { (428, 157) };
                     let v = (((x - start).clamp(0, width) * 100 + width / 2) / width) as u8;
@@ -2518,6 +2584,9 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_LBUTTONUP => {
             APP.with_borrow_mut(|s| {
+                if s.level == Some(2) {
+                    s.action(h, Action::TryHit);
+                }
                 if let Some((_, to)) = s.move_row.take() {
                     s.move_to(to);
                 }
@@ -3314,7 +3383,7 @@ mod tests {
                 APP.with_borrow_mut(|s| s.hover = hover);
                 SendMessageW(h, WM_PAINT, 0, 0);
                 SendMessageW(h, WM_TIMER, 2, 0);
-                let frame = rx.try_recv().unwrap();
+                let frame = rx.try_recv().unwrap().colours;
                 assert_eq!(frame, APP.with_borrow(|s| s.displayed));
                 assert_eq!(frame[4], if hover.is_some() { 0xff646e } else { 0x60baff });
             }
@@ -3403,7 +3472,7 @@ fn sample_track(s: &mut App) {
         1, 1, 1, b'A', 4, 0, 0, 0, 1, 255, 160, 15, 32, 0, 0, 0, 3, 0, 139, 92, 255, 128, 255, 84,
         93, 255, 139, 92, 255,
     ]);
-    s.library = scene::Library::parse(&data).unwrap();
+    s.library = scene::Library::parse(&data).unwrap().into();
     s.studio.slot_mut(0).base = 9;
     s.studio.slot_mut(0).library = s.library.id;
 }
@@ -3729,6 +3798,9 @@ fn render_review() {
                     s.studio.slot_mut(s.slot).triggers = s.selected;
                     s.studio.slot_mut(s.slot).mask[1] = [true; 256];
                     s.studio.slot_mut(s.slot).colour_mode = 2;
+                    s.studio.slot_mut(s.slot).duration_ms = 75;
+                    s.studio.slot_mut(s.slot).delay_ms = 12;
+                    s.studio.slot_mut(s.slot).curve = Some(-35);
                     s.studio.idle = Some((60, 20));
                     s.elapsed = 700;
                     s.status = "WASD   /   4 keys selected".into();

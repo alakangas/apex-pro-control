@@ -74,3 +74,7 @@ Provide one explicit mirror toggle independent of timeline play, pause, restart,
 ## Unified layer inspector
 
 Expose fill, spatial animation, brightness modulation, reactions and their input and output keys together. Keep the preset ramps visible. Use a common colour dialog for paint, track and gradient stops and reaction colours. Make layer effects independent of the current brush. Place inactivity timing and keyboard dimming above the layer controls. Keep existing per-layer idle artwork and legacy timeouts until a shared timer is chosen. The timer follows playback and observed key events. A manual idle preview must be reversible without changing artwork.
+
+## Reaction timing
+
+Specify reaction duration and onset delay in milliseconds. Preserve the existing linear fade and quadratic wave envelope as defaults. Expose a continuous curve adjustment with a live plot. Change brightness independently of wave travel, colour progression and repeat count. Send immediate input frames when mirroring and reduce the timer interval for short effects. Distinguish accepted USB transfers from observable LED refresh.

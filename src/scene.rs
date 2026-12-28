@@ -297,7 +297,9 @@ pub struct Scene {
     pub width: u8,
     pub blend: u8,
     pub composite: u8,
-    pub duration: u8,
+    pub duration_ms: u16,
+    pub delay_ms: u16,
+    pub curve: Option<i8>,
     pub repeat: u8,
     pub strength: u8,
     pub radius: u8,
@@ -327,7 +329,9 @@ pub const DEFAULT: Scene = Scene {
     width: 4,
     blend: 0,
     composite: 0,
-    duration: 8,
+    duration_ms: 800,
+    delay_ms: 0,
+    curve: None,
     repeat: 1,
     strength: 100,
     radius: 12,
@@ -355,7 +359,7 @@ pub struct Hit {
     pub at: u64,
     pub id: usize,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Events {
     pub hits: Vec<Hit>,
     pub last: u64,
@@ -371,7 +375,7 @@ impl Events {
         }
         self.last = at;
         self.idle = false;
-        self.hits.retain(|e| at.saturating_sub(e.at) < 12000);
+        self.hits.retain(|e| at.saturating_sub(e.at) < 15000);
         if self.hits.len() >= 64 {
             self.hits.remove(0);
         }
@@ -379,6 +383,22 @@ impl Events {
     }
 }
 impl Scene {
+    /// Negative values drop quickly. Positive values hold brightness longer.
+    pub fn envelope(&self, t: f32) -> f32 {
+        let t = t.clamp(0., 1.);
+        match self.curve {
+            None if matches!(self.kind, 2 | 3) => 1. - t * t,
+            None | Some(0) => 1. - t,
+            Some(value) => {
+                let k = 99. * (value as f32 / 100.).powi(2);
+                if value < 0 {
+                    1. - (k * t).ln_1p() / k.ln_1p()
+                } else {
+                    (k * (1. - t)).ln_1p() / k.ln_1p()
+                }
+            }
+        }
+    }
     pub fn encode_edits(&self, b: &mut Vec<u8>) {
         for e in self.edits {
             b.push(e.recipe);
@@ -446,7 +466,7 @@ impl Scene {
             self.scale,
             self.reverse as u8,
             self.kind,
-            self.duration,
+            (self.duration_ms / 100).clamp(1, 30) as u8,
             self.repeat,
             self.strength,
             self.radius,
@@ -535,7 +555,7 @@ impl Scene {
             reverse: rev == 1,
             kind,
             tint,
-            duration,
+            duration_ms: duration as u16 * 100,
             repeat,
             strength,
             radius,
@@ -629,7 +649,7 @@ impl Scene {
         if idle || (!activity && self.kind == 0) {
             return;
         }
-        let duration = self.duration as u64 * 100;
+        let duration = self.duration_ms.max(1) as u64;
         for e in &events.hits {
             let Some(age) = ms.checked_sub(e.at) else {
                 continue;
@@ -640,6 +660,9 @@ impl Scene {
             if activity && !e.release && age < 1500 && self.mask[0][e.id] {
                 frame[e.id] = mix(frame[e.id], 0xff642f, 1. - age as f32 / 1500.);
             }
+            let Some(age) = age.checked_sub(self.delay_ms as u64) else {
+                continue;
+            };
             if !self.triggers[e.id]
                 || (self.edge < 2 && e.release != (self.edge == 1))
                 || self.kind == 0
@@ -651,6 +674,7 @@ impl Scene {
                 continue;
             };
             let t = (age % duration) as f32 / duration as f32;
+            let envelope = self.envelope(t);
             let tint = match self.colour_mode {
                 1 => mix(self.tint, self.end_tint, t),
                 2 => self.sample(t * 100.),
@@ -664,7 +688,7 @@ impl Scene {
                 let x = ((k.x - origin.x) * 2 + k.width - origin.width) as f32 / 8.;
                 let y = ((k.y - origin.y) * 2 + k.height - origin.height) as f32 / 2.;
                 let power = match self.kind {
-                    1 if k.id == e.id => 1. - t,
+                    1 if k.id == e.id => envelope,
                     2 | 3 => {
                         let distance = match (self.kind, self.direction) {
                             (3, _) => x.hypot(y),
@@ -674,10 +698,9 @@ impl Scene {
                             (_, 3) => y.abs(),
                             _ => continue,
                         };
-                        (1. - (distance - t * self.radius as f32).abs() / width).max(0.)
-                            * (1. - t * t)
+                        (1. - (distance - t * self.radius as f32).abs() / width).max(0.) * envelope
                     }
-                    4 => 1. - t,
+                    4 => envelope,
                     _ => 0.,
                 };
                 if power > 0. {
@@ -814,5 +837,41 @@ mod tests {
             out.iter().zip(reference).filter(|(a, b)| **a != *b).count(),
             0
         );
+    }
+}
+
+#[test]
+fn reaction_envelope_delay_and_repeat() {
+    let mut scene = Scene {
+        kind: 1,
+        duration_ms: 35,
+        delay_ms: 13,
+        repeat: 2,
+        tint: 0xffffff,
+        ..DEFAULT
+    };
+    let mut events = Events::default();
+    events.hit(0, 4);
+    for (time, lit) in [
+        (12, false),
+        (13, true),
+        (47, true),
+        (48, true),
+        (82, true),
+        (83, false),
+    ] {
+        let mut frame = [0; 256];
+        scene.render(&Library::default(), &events, time, &mut frame);
+        assert_eq!(frame[4] != 0, lit);
+    }
+    for i in -100..=100 {
+        scene.curve = Some(i);
+        assert_eq!(scene.envelope(0.), 1.);
+        assert_eq!(scene.envelope(1.), 0.);
+        assert!(
+            (0..100)
+                .all(|n| scene.envelope(n as f32 / 100.) >= scene.envelope((n + 1) as f32 / 100.))
+        );
+        assert_eq!(scene.envelope(0.5).partial_cmp(&0.5), Some(i.cmp(&0)));
     }
 }

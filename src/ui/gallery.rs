@@ -120,7 +120,7 @@ impl App {
             false,
         );
         self.button(p, (131, 803, 78, 32), "Restart", Action::Restart, false);
-        self.button(p, (215, 803, 70, 32), "+0.1 s", Action::StepTime, false);
+        self.button(p, (215, 803, 70, 32), "+10 ms", Action::StepTime, false);
         let x = 305;
         let w = 405;
         let v = ((t % 12000) * w as u64 / 12000) as i32;
@@ -132,7 +132,7 @@ impl App {
         self.controls.push(((293, 801, 430, 36), Action::Seek));
         p.label(
             (726, 801, 88, 36),
-            &format!("{:.1} s", t as f64 / 1000.),
+            &format!("{:.2} s", t as f64 / 1000.),
             15,
             INK,
             true,
