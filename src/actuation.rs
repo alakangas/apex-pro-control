@@ -61,6 +61,81 @@ impl Threshold {
             .map(|i| i as u8 + 1)
     }
 }
+/// GG's exact legacy-to-modern migrations. A legacy pair must be identified
+/// by its source format, never inferred from an unknown byte offset.
+pub const LEGACY: [(Threshold, Threshold); 10] = [
+    (
+        Threshold { high: 20, low: 19 },
+        Threshold { high: 20, low: 18 },
+    ),
+    (
+        Threshold { high: 29, low: 27 },
+        Threshold { high: 28, low: 25 },
+    ),
+    (
+        Threshold { high: 39, low: 36 },
+        Threshold { high: 38, low: 35 },
+    ),
+    (
+        Threshold { high: 49, low: 46 },
+        Threshold { high: 50, low: 46 },
+    ),
+    (
+        Threshold { high: 63, low: 58 },
+        Threshold { high: 64, low: 59 },
+    ),
+    (
+        Threshold { high: 90, low: 83 },
+        Threshold { high: 89, low: 82 },
+    ),
+    (
+        Threshold {
+            high: 130,
+            low: 122,
+        },
+        Threshold {
+            high: 133,
+            low: 123,
+        },
+    ),
+    (
+        Threshold {
+            high: 165,
+            low: 156,
+        },
+        Threshold {
+            high: 170,
+            low: 156,
+        },
+    ),
+    (
+        Threshold {
+            high: 190,
+            low: 181,
+        },
+        Threshold {
+            high: 192,
+            low: 184,
+        },
+    ),
+    (
+        Threshold {
+            high: 210,
+            low: 200,
+        },
+        Threshold {
+            high: 208,
+            low: 200,
+        },
+    ),
+];
+pub fn migrate_legacy(pair: Threshold) -> Threshold {
+    LEGACY
+        .iter()
+        .find(|(old, _)| pair == *old)
+        .map(|(_, new)| *new)
+        .unwrap_or(pair)
+}
 pub const fn adjustable(id: usize) -> bool {
     matches!(id, 4..=40 | 42..=48 | 50..=57 | 100 | 224..=231 | 240)
 }
@@ -189,6 +264,38 @@ impl Default for Editor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn legacy_conversion_preserves_unknowns() {
+        let mut csv = String::from("legacy_high,legacy_low,modern_high,modern_low,millimetres\n");
+        for (old, new) in LEGACY {
+            assert_eq!(migrate_legacy(old), new);
+            assert_eq!(migrate_legacy(new), new);
+            let d = new.tenths().unwrap();
+            csv.push_str(&format!(
+                "{},{},{},{},{}.{}\n",
+                old.high,
+                old.low,
+                new.high,
+                new.low,
+                d / 10,
+                d % 10
+            ));
+        }
+        assert_eq!(
+            include_str!("../docs/legacy-actuation.csv").replace("\r\n", "\n"),
+            csv
+        );
+        for unknown in [
+            Threshold { high: 0, low: 0 },
+            Threshold {
+                high: 255,
+                low: 255,
+            },
+            Threshold { high: 49, low: 48 },
+        ] {
+            assert_eq!(migrate_legacy(unknown), unknown);
+        }
+    }
     #[test]
     fn exact_conversion_table() {
         let mut csv = String::from("millimetres,high_decimal,low_decimal\n");

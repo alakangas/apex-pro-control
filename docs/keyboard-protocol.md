@@ -43,4 +43,6 @@ The editor models 62 Nordic switch positions. GG's settings data includes 68 log
 | 2.1 mm | 64 | 59 | Official preview |
 | 2.4 mm | 82 | 76 | Editor and cached values |
 
+The [ten legacy migration pairs](legacy-actuation.csv) are a separate exact mapping from GG 126 for this model. Legacy (high 49, low 46) maps to (50, 46), labelled 1.8 mm. Legacy (63, 58) maps to (64, 59), labelled 2.1 mm. The columns use decimal high then low throughout. Only apply the migration to fields positively identified as legacy thresholds. Preserve unknown pairs unchanged.
+
 Do not interpolate this table. It reflects displayed settings rather than a measurement of physical switch travel. Verification must compare every logical threshold after a read, including Left GUI (E3), independently of the visible selection. A previous single-key edit through GG also changed that logical entry after reopening. Both profile families changed when the official editor saved. Never reuse read commands as writes or assume hidden fields can be regenerated from UI values.
