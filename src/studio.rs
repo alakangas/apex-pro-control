@@ -765,7 +765,7 @@ impl Studio {
                                         stops: [(0, 0); 64],
                                     };
                                     for (stop, v) in
-                                        r.stops.iter_mut().zip(data[3..].chunks_exact(4))
+                                        r.stops.iter_mut().zip(data[3..].as_chunks::<4>().0)
                                     {
                                         *stop = (v[0], u32::from_be_bytes([0, v[1], v[2], v[3]]));
                                     }
