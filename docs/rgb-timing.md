@@ -2,6 +2,42 @@
 
 The 2019 full-size keyboard (1038:1610, firmware 4.16.8) has several independent clocks. [DPQP’s original review](https://dpqp.jp/archive/steelseries-apex-pro) lists 1,000 Hz for keyboard polling. That figure describes input. The following measurements concern output.
 
+## Firmware timing
+
+The firmware analysis for this model indicates that direct RGB and onboard effects share a nominal **30 ms** colour calculation interval, about **33.3 changes per second**. Direct reports update the current zone values. There is no queue preserving every intermediate frame. The next calculation can therefore use a newer colour before the previous one ever reaches the LEDs.
+
+This is separate from the repeated electrical scan of already calculated LED values. At the assumed 72 MHz timer clock, the nominal complete scan is about 180 Hz and the PWM carrier about 17.58 kHz. These are configuration-derived estimates. USB timings below were measured independently. The LED output has not been measured optically.
+
+| Host effect duration | Nominal opportunities to display it | Practical use |
+|---:|---:|---|
+| 10 ms | 0–1 | May disappear entirely |
+| 30 ms | About 1 | A brief flash with little margin for jitter |
+| 75 ms | 2–3 | A short pulse |
+| 120 ms | About 4 | A short fade |
+| 300 ms | About 10 | More detail in the fade curve |
+
+Counts assume regular timing. The relative phase of the key press, USB transfers and firmware computation varies. A fast initial decay can leave very little brightness by the first displayed sample. Choose a longer duration or hold brightness longer if a reaction looks too faint. The app deliberately keeps timing in milliseconds so repeated events and animated colours can be phased between update boundaries.
+
+### Onboard effects
+
+The firmware batches pending key events at intervals of at least about 10 ms, with up to 13 key events in a batch. It then transports them to the lighting controller. The controller calculates colours at eligible 30 ms ticks and scans 17 rows with seven internal RGB positions each. Internal positions include more than the 105 host lighting zones. Acquisition, filtering, batching, communication, rendering and row scanning all contribute to latency. Their nominal intervals do not establish an end-to-end bound.
+
+An onboard graphic encodes a 16-bit duration D, with nonzero values 1–65,535 in nominal milliseconds. For a repeating phase, the firmware uses K = floor(65536 / D), giving a nominal unwrapped cycle of 65536 / K milliseconds. D = 0 sets K to zero. This quantization is separate from the 30 ms rendering interval.
+
+| Encoded duration | Phase increment K | Nominal cycle before sampling |
+|---:|---:|---:|
+| 330 ms | 198 | 330.99 ms |
+| 1,000 ms | 65 | 1,008.25 ms |
+| 3,000 ms | 21 | 3,120.76 ms |
+| 30,000 ms | 2 | 32,768 ms |
+| 65,535 ms | 1 | 65,536 ms |
+
+These figures apply to the phase calculation. Finite effects and spatial travel have their own completion rules. At D = 1 the phase wraps a full turn every tick, so the sampled phase can appear stationary. A stored zero repetition count permits ongoing playback. Current GG editor limits and the shortest optically visible pulse are unverified. Custom application reactions stay in host designs. No onboard lighting save or firmware modification was performed.
+
+### Where reports can be lost
+
+A direct colour report replaces the latest stored value for each addressed zone. An internal transfer path has roughly 2 ms minimum send spacing. Host call completion does not certify internal delivery, an atomic display swap or an update to every physical row. The firmware analysis establishes no command for increasing the colour calculation rate. Confirming visible pulse width and latency would require a light sensor and a synchronized event trace.
+
 ## Direct RGB transport
 
 Measured on one keyboard connected directly to a motherboard USB port on Windows. The test sends full 643-byte HID feature reports with one low bit of the A key changing, holds other LEDs at dim blue, and requests onboard lighting at exit. No onboard lighting records are written. Times are host-side synchronous HID completions. A successful call cannot establish when or whether the LEDs displayed that report.
