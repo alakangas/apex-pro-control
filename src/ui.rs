@@ -98,6 +98,7 @@ enum Action {
     Reverse,
     Play,
     StepTime,
+    Sampling(bool),
     Restart,
     Stream,
 
@@ -150,6 +151,7 @@ struct App {
     move_row: Option<(usize, usize)>,
     playing: Option<Instant>,
     elapsed: u64,
+    sampling: sampling::Sampling,
     displayed: Colors,
     stream: Option<mpsc::SyncSender<device::PlaybackFrame>>,
     stopping: bool,
@@ -184,7 +186,7 @@ thread_local! {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
         ramp_x:266,ramp_w:500,gradient_stop:1,effect_picker:false,panel:0,slot:0,solo:false,library:Default::default(),events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
-        gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tilt:40,board:None,tracks:false,reaction_target:false,group:0,node:0,rename:None,row_offset:0,move_row:None,playing:None,elapsed:0,displayed:[0;256],stream:None,stopping:false,saved:studio::Studio::default(),saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::Studio::default(),brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tilt:40,board:None,tracks:false,reaction_target:false,group:0,node:0,rename:None,row_offset:0,move_row:None,playing:None,elapsed:0,sampling:Default::default(),displayed:[0;256],stream:None,stopping:false,saved:studio::Studio::default(),saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::Studio::default(),brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
@@ -303,6 +305,7 @@ mod effects;
 mod gallery;
 mod mixer;
 mod paint;
+mod sampling;
 use paint::Menu;
 mod picker;
 use mixer::Mix;
@@ -522,6 +525,9 @@ impl App {
             0 => {
                 self.lighting(p);
                 self.rail(p);
+                if self.gallery.is_none() && self.picker.is_none() {
+                    self.sampling_controls(p);
+                }
             }
             1 => self.display(p),
             3 => self.profiles(p),
@@ -532,6 +538,10 @@ impl App {
             _ if self.picker.is_some()=>Some("Enter uses this colour. Esc cancels. Click Original to reset.".into()),
             Some(Action::Tilt(_))=>Some("Scroll over the keyboard to tilt it. Click the angle to return to 40°. Lighting stays unchanged.".into()),
             Some(Action::Drop(Menu::Timing(_)))=>Some("Scroll for 1 ms steps or Shift + scroll for 10 ms. Very short reactions may show only one frame.".into()),
+            Some(Action::Sampling(true))=>Some("Estimate one colour update every 30 ms. The real keyboard’s timing may differ.".into()),
+            Some(Action::Sampling(false))=>Some("Show the animation at the current timeline position.".into()),
+            Some(Action::Level(3))=>Some("Offset the simulated update clock. Drag or scroll to see how a short reaction can miss an update.".into()),
+            Some(Action::Level(2)) if self.sampling.hardware=>Some("Dots show the first fade for a press at 0 ms. Drag to adjust decay. Change offset to test the timing.".into()),
             Some(Action::Level(2))=>Some("Drag left for fast decay or right for a longer hold. Centre is linear. Scroll to fine-tune.".into()),
             Some(Action::Drop(Menu::Idle|Menu::Delay))=>Some("After no detected key activity during playback, dim all layers or turn the lights off. A key press wakes them.".into()),
             Some(Action::Drop(Menu::Keys(4)))=>Some("Choose which keys start this reaction. Use the selection on the keyboard above.".into()),
@@ -632,7 +642,7 @@ impl App {
         if self.playing.is_none() {
             self.playing = Some(Instant::now());
             unsafe {
-                SetTimer(h, 2, 33, None);
+                SetTimer(h, 2, 16, None);
             }
         }
     }
@@ -804,7 +814,12 @@ impl App {
             };
             self.audition(id, idle, start.elapsed().as_millis() as u64)
         } else {
-            self.frame(&self.preview_design())
+            self.sampling.render(
+                &self.preview_design(),
+                self.time(),
+                &self.library,
+                &self.events,
+            )
         }
     }
     fn display(&mut self, p: &Paint) {
@@ -1800,11 +1815,15 @@ impl App {
                     self.playing = Some(Instant::now())
                 }
             }
+            Action::Sampling(hardware) => {
+                self.sampling.hardware = hardware;
+                self.status=if hardware{"Hardware estimate   ·   30 ms colour updates   ·   Adjust offset to test short reactions."}else{"Smooth preview   ·   Continuous animation time."}.into();
+            }
             Action::StepTime => {
                 if self.playing.is_some() {
                     self.pause(h);
                 }
-                self.elapsed += 10;
+                self.elapsed += self.sampling.step();
             }
             Action::Effect(i) => {
                 self.checkpoint();
@@ -1827,7 +1846,7 @@ impl App {
                     self.submit(h, Request::Playback(rx));
                     self.stream = Some(tx);
                     unsafe {
-                        SetTimer(h, 2, 33, None);
+                        SetTimer(h, 2, 16, None);
                     }
                     self.status =
                         "Mirroring the preview, including temporary colour and scene changes."
@@ -1925,6 +1944,13 @@ impl App {
             Action::Direction(i) => {
                 self.brush.direction = i;
                 self.action(h, Action::Fill)
+            }
+            Action::Level(3) => {
+                if self.focus.is_some() {
+                    self.sampling.offset = (self.sampling.offset + 1) % sampling::TICK;
+                } else {
+                    self.level = Some(3);
+                }
             }
             Action::Level(i) => {
                 self.checkpoint();
@@ -2153,7 +2179,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_TIMER if wp == 2 => {
             if !APP.with_borrow_mut(|s| {
                 let time = s.time();
-                let lifetime = s.studio.lifetime();
+                let lifetime = s.studio.lifetime() + sampling::TICK;
                 s.events
                     .hits
                     .retain(|e| time.saturating_sub(e.at) < lifetime);
@@ -2387,6 +2413,14 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         s.action(h, Action::Timing(delay, v.saturating_add_signed(step)));
                         return;
                     }
+                    if s.hit(x, y) == Some(Action::Level(3)) {
+                        s.sampling.offset = s
+                            .sampling
+                            .offset
+                            .saturating_add_signed(step as i64)
+                            .min(sampling::TICK - 1);
+                        return;
+                    }
                     if s.hit(x, y) == Some(Action::Level(2)) {
                         s.checkpoint();
                         let a = s.studio.slot_mut(s.slot);
@@ -2550,6 +2584,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                             s.selected[id] = !(ctrl && original[id]);
                         }
                     }
+                } else if s.level == Some(3) {
+                    s.sampling.slide(x);
                 } else if s.level == Some(2) {
                     let v = (((x - 918).clamp(0, 106) * 200 + 53) / 106 - 100) as i8;
                     s.studio.slot_mut(s.slot).curve = Some(if v.abs() <= 3 { 0 } else { v });
@@ -3344,6 +3380,11 @@ mod tests {
                 click(300, 38);
                 assert_eq!(APP.with_borrow(|s| s.tab), 0);
                 let before = APP.with_borrow(|s| s.frame(&s.studio));
+                click(1020, 34);
+                click(1326, 883);
+                assert!(APP.with_borrow(|s| s.sampling.hardware && s.sampling.offset == 29));
+                click(920, 34);
+                assert!(!APP.with_borrow(|s| s.sampling.hardware));
                 click(764, 145);
                 click(920, 145);
                 assert!(
@@ -3419,6 +3460,7 @@ mod tests {
                     s.effect_picker = page >= 8;
                     s.panel = page.saturating_sub(8);
                     if tab == 0 {
+                        s.sampling.hardware = page >= 6;
                         s.brush.mode = (page - 3) % 6;
                         let a = s.studio.slot_mut(s.slot);
                         a.kind = if page > 5 { 2 } else { 0 };
@@ -3856,6 +3898,9 @@ fn render_review() {
                         _ => 40,
                     } as u8;
                 }
+                s.sampling.hardware=i==5 || i==12 || i>=20;
+                s.sampling.offset=if i==5{14}else{0};
+                if i==5{s.status="Hardware estimate   ·   30 ms colour updates   ·   Adjust offset to test short reactions.".into();}
                 s.render(&Paint {
                     dc: big,
                     scale: 2.0,

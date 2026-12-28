@@ -667,12 +667,46 @@ impl App {
                 Some(v) if v > 0 => format!("Slow {v}%"),
                 _ => "Linear".into(),
             };
-            p.label((911, 640, 120, 28), "Fade curve", 14, DIM, true);
+            let samples = self.sampling.markers(&a).count();
+            let caption = if self.sampling.hardware {
+                match samples {
+                    0 => "Missed pulse".into(),
+                    1 => "1 sample".into(),
+                    _ => format!("{samples} samples"),
+                }
+            } else {
+                "Fade curve".into()
+            };
+            p.label(
+                (911, 640, 120, 28),
+                &caption,
+                14,
+                if self.sampling.hardware && samples == 0 {
+                    0xffad6a
+                } else {
+                    DIM
+                },
+                true,
+            );
             p.fill((913, 670, 116, 53), BG, 9);
             for j in 0..110 {
                 let y = (a.envelope(j as f32 / 109.) * 43.).round() as i32;
                 p.fill((916 + j, 718 - y, 1, y + 1), 0x302a49, 0);
                 p.fill((916 + j, 716 - y, 1, 3), MINT, 0);
+            }
+            if self.sampling.hardware {
+                let size = if samples < 16 {
+                    6
+                } else if samples < 36 {
+                    3
+                } else {
+                    1
+                };
+                for phase in self.sampling.markers(&a) {
+                    let x = 916 + (phase * 109.).round() as i32;
+                    let y = 717 - (a.envelope(phase) * 43.).round() as i32;
+                    p.fill((x - size / 2, y - size / 2, size, size), 0x73ffe0, size);
+                }
             }
             p.label((911, 724, 120, 24), &name, 14, INK, true);
             p.fill((918, 762, 106, 4), 0x494958, 3);

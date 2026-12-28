@@ -14,11 +14,13 @@ Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same
 
 Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, press **F2** to rename, or use the tools under the stack to move, duplicate or remove it. Scroll over the list for more layers. The eye controls visibility. **Solo** isolates a layer and **Select keys** recalls its coverage. Erase exposes lower layers. Painting black with Normal blending at full opacity turns the LEDs off.
 
-**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 12 opens versions 1–9. Designs with brush settings, precision reaction timing or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
+**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 13 opens versions 1–9. Designs with brush settings, precision reaction timing or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
 
 **Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
 **Motion** sits beside Colour. Choose a breathing effect, sweep or ripple, then set the cycle and direction. Layer opacity affects only that layer. Keyboard brightness scales the final frame. Play, pause, restart, drag the timeline or step forward by 10 ms.
+
+**Preview → Hardware** shows the layout at the last estimated 30 ms firmware update. Pause and use **+30 ms** to step one update. Drag or scroll the offset below Mirror keyboard to try different alignments. Dots on the reaction graph show the first cycle of an example press at time zero. **Smooth** returns to continuous animation time and 10 ms stepping. [How to test a missed flash](docs/rgb-timing.md#hardware-preview)
 
 **Mirror keyboard** sends the displayed colours to the device, including temporary colour changes, gallery auditions and Solo. Close other lighting controllers first. Pausing freezes the timeline while edits still reach the keyboard. USB playback samples active reactions at a target of 120 updates per second and skips unchanged frames. The firmware may display fewer updates. [Timing measurements](docs/rgb-timing.md) Turn mirroring off before opening another design. Switching it off, leaving Lighting or closing the app requests a return to onboard RGB. The **•••** menu also offers a one-time still and onboard restore. Reconnect USB if interrupted.
 

@@ -62,3 +62,11 @@ Run `cargo test --locked physical_rgb_cadence -- --ignored --nocapture` with the
 Apex Pro Control runs custom reactions on the host. A delay precedes the first repeat. Each repeat gets the full duration and starts at peak intensity. The curve changes intensity independently of colour interpolation and wave position. At time fraction t, linear intensity is 1 − t. The fast curve uses 1 − log(1 + kt) / log(1 + k). The slow curve uses log(1 + k(1 − t)) / log(1 + k). The slider sets k to 99 times the squared fraction of travel from centre. Legacy line and ripple envelopes retain 1 − t² until adjusted.
 
 The editor accepts 10–3,000 ms durations and 0–3,000 ms delays in 1 ms steps. The 10 ms floor is an application choice. The timeline and USB output sample the same design at different rates. The USB worker aims for 8.33 ms spacing during reactions and skips unchanged colours. A very short effect may miss a firmware update entirely. Neither a 1 ms control step nor an accepted transfer proves a 1 ms visible change.
+
+## Hardware preview
+
+Choose **Hardware** at the top of Lighting. The main layout samples the current host design at 30 ms intervals. The offset slider moves the first sample between 0 and 29 ms. At time t, the layout shows the last sample at or before t. Until the first sample, the initial colours are shown without key events. A frame step advances the timeline 30 ms. The displayed time is the sampled time. Smooth mode evaluates the current timeline position directly.
+
+To see why a short flash may disappear, choose **Reaction → Fade**, 10 ms duration, zero delay and one repeat. In Hardware mode the dots on the fade graph represent the first repeat of a hypothetical key press at time zero. Offsets 0–9 ms capture a sample. Offsets 10–29 ms miss it. Real presses can occur at any point in this cycle. The chart describes timing opportunities regardless of key assignments, other layers or brightness.
+
+This is a timing estimate. The device does not report its clock phase. The preview does not model USB delays, missed firmware ticks, per-row scanning, PWM or physical light diffusion. The setting is local to this session. It does not change the design, gallery recipes, firmware or running animation stream. When paused, mirroring uses the displayed still. Leave mirroring off for a completely local comparison.

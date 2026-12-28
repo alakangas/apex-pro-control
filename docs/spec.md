@@ -78,3 +78,7 @@ Expose fill, spatial animation, brightness modulation, reactions and their input
 ## Reaction timing
 
 Specify reaction duration and onset delay in milliseconds. Preserve the existing linear fade and quadratic wave envelope as defaults. Expose a continuous curve adjustment with a live plot. Change brightness independently of wave travel, colour progression and repeat count. Send immediate input frames when mirroring and reduce the timer interval for short effects. Distinguish accepted USB transfers from observable LED refresh.
+
+## Hardware preview
+
+Offer a session-only choice of Smooth or Hardware on the lighting layout. Hardware shows the host design at the most recent nominal 30 ms firmware colour calculation. Keep event timestamps and running USB animation continuous. Use a user-adjustable 0–29 ms alignment offset to demonstrate sample loss, retain timed events for the last sample, and allow stepping by one hardware interval. At the start of playback, show the initial lighting without reactions until the first eligible sample. Update the displayed still when paused. Explain that the view estimates colour sampling only. Do not invent a mapping of scan rows, USB latency or synchronization with the physical controller. Preserve the animation catalogue, recipe editor, design format and device protocol.
