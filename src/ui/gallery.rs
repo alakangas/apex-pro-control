@@ -39,7 +39,11 @@ impl App {
         let count = scene::BUILTINS.len() + self.library.entries.len();
         let pages = count.div_ceil(9);
         let ms = start.elapsed().as_millis() as u64;
-        let name = if idle { "Idle scenes" } else { "Base scenes" };
+        let name = if idle {
+            "Idle animations"
+        } else {
+            "Animations"
+        };
         p.fill((36, 430, 200, 197), PANEL, 20);
         p.label((51, 442, 168, 30), name, 19, INK, true);
         p.label(
@@ -97,7 +101,7 @@ impl App {
             self.controls.push((a, Action::Choose(id)));
         }
         p.label(
-            (36, 638, 1008, 42),
+            (36, 798, 1008, 42),
             "Hover to audition    ·    Click to choose    ·    Esc to cancel",
             16,
             DIM,
@@ -107,51 +111,33 @@ impl App {
     pub(super) fn transport(&mut self, p: &Paint) {
         let t = self.time();
         let is_playing = self.playing.is_some();
-        p.fill((36, 638, 1008, 42), PANEL, 12);
+        p.fill((36, 798, 1008, 42), PANEL, 12);
         self.button(
             p,
-            (43, 643, 82, 32),
+            (43, 803, 82, 32),
             if is_playing { "Pause" } else { "Play" },
             Action::Play,
             false,
         );
-        self.button(p, (131, 643, 78, 32), "Restart", Action::Restart, false);
-        self.button(p, (215, 643, 70, 32), "+0.1 s", Action::StepTime, false);
+        self.button(p, (131, 803, 78, 32), "Restart", Action::Restart, false);
+        self.button(p, (215, 803, 70, 32), "+0.1 s", Action::StepTime, false);
         let x = 305;
         let w = 405;
         let v = ((t % 12000) * w as u64 / 12000) as i32;
-        p.fill((x, 657, w, 4), 0x404251, 4);
+        p.fill((x, 817, w, 4), 0x404251, 4);
         if v > 0 {
-            p.fill((x, 657, v, 4), MINT, 4);
+            p.fill((x, 817, v, 4), MINT, 4);
         }
-        p.fill((x + v - 6, 653, 12, 12), MINT, 12);
-        self.controls.push(((293, 641, 430, 36), Action::Seek));
+        p.fill((x + v - 6, 813, 12, 12), MINT, 12);
+        self.controls.push(((293, 801, 430, 36), Action::Seek));
         p.label(
-            (726, 641, 88, 36),
+            (726, 801, 88, 36),
             &format!("{:.1} s", t as f64 / 1000.),
             15,
             INK,
             true,
         );
-        if !self.scenes {
-            self.button(p, (815, 643, 115, 32), "Select same", Action::Same, false);
-            self.button(p, (935, 643, 100, 32), "Erase", Action::Erase, false);
-            return;
-        }
-        p.label(
-            (820, 641, 211, 36),
-            if self.solo {
-                "Solo • selected layer"
-            } else if self.gallery.is_some() {
-                "Audition • Esc to cancel"
-            } else if self.stream.is_some() {
-                "Mirroring preview"
-            } else {
-                "Local preview"
-            },
-            14,
-            DIM,
-            true,
-        );
+        self.button(p, (815, 803, 115, 32), "Select same", Action::Same, false);
+        self.button(p, (935, 803, 100, 32), "Erase", Action::Erase, false);
     }
 }

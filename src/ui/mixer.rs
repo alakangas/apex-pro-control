@@ -43,6 +43,10 @@ impl App {
     pub(super) fn show_slot(&mut self) {
         let n = self.studio.count();
         self.slot = self.slot.min(n - 1);
+        if let Some(brush) = self.studio.layer(self.slot).brush {
+            self.brush = brush;
+            self.stop = 0;
+        }
         let pos = n - 1 - self.slot;
         self.row_offset = self
             .row_offset
@@ -50,7 +54,7 @@ impl App {
             .max((pos + 1).saturating_sub(ROWS))
             .min(n.saturating_sub(ROWS));
         self.tracks = false;
-        self.dynamics = false;
+        self.reaction_target = false;
         self.group = 0;
         self.node = 0;
         self.hover = None;
@@ -133,16 +137,9 @@ impl App {
                     } else {
                         [[true; 256]; 3]
                     };
-                    if self.scenes {
-                        layer.scene.base = 2;
-                        self.panel = 0;
-                        self.play(h);
-                    }
                 }
                 self.status = if op == Copy {
                     "Layer duplicated. Edits are independent."
-                } else if self.scenes {
-                    "New scene on selected keys. Choose a Base to change it."
                 } else {
                     "New transparent layer. Choose a colour or preset to paint the selection."
                 }
@@ -229,17 +226,20 @@ impl App {
             let mut ids = keys.iter().filter(|k| mask[k.id]).collect::<Vec<_>>();
             ids.sort_by_key(|k| k.x);
             let count = ids.len();
+            if a.base == 0 && ids.iter().any(|k| l.paint[k.id] != studio::CLEAR) {
+                ids.retain(|k| l.paint[k.id] != studio::CLEAR);
+            }
             p.fill((1113, y + 8, 35, 32), 0x111117, 7);
             for t in 0..6 {
                 let c = ids
-                    .get(t * count / 6)
+                    .get(t * ids.len() / 6)
                     .map_or(if t % 2 == 0 { 0x40404a } else { 0x282832 }, |k| {
                         sample[k.id]
                     });
                 p.fill((1116 + 5 * t as i32, y + 11, 5, 26), c, 1);
             }
             let name = self.layer_name(j);
-            let motion = ["Still", "Breathe", "Across", "Down", "Ripple"][l.effect as usize];
+            let motion = ["Steady", "Breathe", "Across", "Down", "Ripple"][l.effect as usize];
             let sub = if count == 0 {
                 "Empty".into()
             } else {
@@ -353,11 +353,14 @@ impl App {
             "Opacity",
             self.studio.layer(i).opacity,
         );
+        if !blocked {
+            self.idle_card(p);
+        }
         if blocked {
             self.controls.truncate(begin);
         }
         let live = self.stream.is_some();
-        let area = (1064, 638, 232, 42);
+        let area = (1064, 798, 232, 42);
         let hot = self.hover == Some(Action::Stream);
         p.fill(
             area,
@@ -371,24 +374,24 @@ impl App {
             11,
         );
         p.label(
-            (1078, 638, 157, 42),
+            (1078, 798, 157, 42),
             "Mirror keyboard",
             16,
             if live { 0x8bf5d7 } else { INK },
             false,
         );
         p.fill(
-            (1241, 649, 40, 20),
+            (1241, 809, 40, 20),
             if live { 0x79efd1 } else { 0x5b5c6e },
             20,
         );
         p.fill(
-            (if live { 1263 } else { 1243 }, 651, 16, 16),
+            (if live { 1263 } else { 1243 }, 811, 16, 16),
             if live { 0x16352d } else { INK },
             16,
         );
         self.controls.push((area, Action::Stream));
-        self.button(p, (1300, 638, 36, 42), "•••", Action::Mix(Menu), false);
+        self.button(p, (1300, 798, 36, 42), "•••", Action::Mix(Menu), false);
     }
     pub(super) fn slider(
         &mut self,

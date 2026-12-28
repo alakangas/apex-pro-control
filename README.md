@@ -8,15 +8,15 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Scroll over the keyboard or use **− / +** to tilt from 0° to 55°. Click the angle to reset to 40°. **Full colour** fills the key tops. **Black caps** restores the translucent skirt and lit legends. Both views use the same positions and selection. These session controls leave the saved design and keyboard output unchanged. [Full-colour example](docs/full-colour.png) · [Dimensions and approximations](docs/sources.md#physical-keyboard-preview)
 
-For a cool white wash with cyan and lilac edges, select **All → Presets → Frost**. [Frost preview](docs/frost.png)
+For a cool white wash with cyan and lilac edges, select **All**, then choose **Presets** in Colour and click **Frost**. [Frost preview](docs/frost.png)
 
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
 Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, press **F2** to rename, or use the tools under the stack to move, duplicate or remove it. Scroll over the list for more layers. The eye controls visibility. **Solo** isolates a layer and **Select keys** recalls its coverage. Erase exposes lower layers. Painting black with Normal blending at full opacity turns the LEDs off.
 
-**Save design** stores layers, timing and OLED pixels in version 8. Preview 11 opens versions 1–8 and places older paint layers below scene layers. Save a separate copy to keep a design usable with earlier builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
+**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 12 opens versions 1–9. Designs with brush settings or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
 
-**Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
+**Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
 **Motion** sits beside Colour. Choose a breathing effect, sweep or ripple, then set the cycle and direction. Layer opacity affects only that layer. Keyboard brightness scales the final frame. Play, pause, restart, drag the timeline or step forward by 0.1 seconds.
 
@@ -24,34 +24,29 @@ Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, 
 
 **Ctrl+S** saves, **Ctrl+O** opens and **Ctrl+Z** undoes. **Ctrl+Y** redoes display edits. **Ctrl+A** selects all lighting keys.
 
-## Scenes & reactions
+## Layer lighting
 
-![Reactive lighting controls](docs/reactive.png)
+Select a layer on the right. **Colour** controls its usual appearance. Choose a solid or two-colour brush, eight presets, a five-stop gradient or an animation. Painting replaces the colours of the selected keys. An animation draws over the layer’s paint on its assigned keys. Choosing a paint brush reveals the stored paint again.
 
-Open **Lighting → Scenes & reactions**. Choose a Base, then select **Reactive → Ripple** and press a key. Click the layout to try a simulated event.
+**Gradient · linear** and **Gradient · radial** paint a still. Drag an inner stop along the ramp and click its hex value to edit the colour. **Animated gradient** moves those colours across the board. Choose Across, Down, Radial, Slant, Spin or Mirror. Select one key and click **Origin from selection** to centre the effect there. Speed, scale, opacity and direction control the animation and idle artwork independently of the layer’s brightness pulse. [Gradient controls](docs/gradient.png)
 
-In this view **+ Layer** adds a scene on the selected keys. Try the Three-Zones example from the release. Press WASD to send ripples across the base while the numpad runs independently.
+**Browse animations** opens a gallery. Hover to audition, click to use one or press Esc to cancel. Imported animations with editable tracks show **Edit tracks**. Select a track, adjust timing, drag its stops and edit colours or mask values. Changes stay in your design. [Gallery](docs/gallery.png) · [Track editor](docs/tracks.png)
 
-Use **Blend** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Difference. Blending affects paint, Base and Idle within their masks. Reactions have their own blend control. Solo previews the selected layer on black in Normal mode. Saving always includes the full stack.
+Use **Blend** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Difference. Solo previews the selected layer on black in Normal mode. Saving always includes the full stack.
 
-![Effect layers with independent animations](docs/layers.png)
+## Reactions
 
-**Triggers** chooses which keys start a reaction and whether it happens on press, release or both. **Reactive** chooses which LEDs light up. For example, select WASD in Triggers and use all keys in Reactive. [Trigger controls](docs/triggers.png)
+![Reaction controls](docs/reactive.png)
 
-Click the scene name in Base or Idle to browse nine animated thumbnails per page. Hover over one to preview it across the layout. Click to choose it or press Esc to cancel. Leave mirroring off to audition privately.
+For a ripple that starts on WASD and travels over the whole board, select **WASD** above the keyboard. Choose **Reaction → Ripple**, **Start on → Press**, **From keys → Use selected keys** and **Light up → Use all keys**. Click **Test** to simulate the event or press a trigger key while playing. You can also start a reaction on release or both edges. [Key assignments](docs/triggers.png)
 
-![Animated scene gallery](docs/gallery.png)
+Fade affects the pressed key, Line sweeps along an axis, Ripple spreads outwards and Flash lights the assigned area. Choose solid, two colours or a gradient, then set the blend, duration, repetitions and strength. Line and Ripple also have range and width. A gradient reaction follows the same five colour stops as the layer’s gradient. Editing a shared stop changes both. [Reaction settings](docs/dynamics.png)
 
-Imported scenes with editable tracks show **Edit tracks**. Switch between foreground, mask and background tracks, adjust timing, drag stops along the gradient and edit colours or mask values. Changes stay in your design. [Track editor](docs/tracks.png)
+## Keyboard idle
 
-- **Base** combines a spatial recipe with the painted design. Use Painted layers to return to the manual layout. In Colour & motion, **Use paint** also clears the selected Base. Add a transparent layer above a scene to keep both.
-- **Reactive** offers per-key Fade, row Line, radial Ripple and whole-area Flash. Set colour, duration, repetitions, travel range and strength. Flash can affect many keys at once. Open **Colour & motion** to blend a solid, two-colour fade or five-stop gradient using Normal, Add or Screen. Set wave width and choose a single row, a column, or a full sweep in either axis. [Reaction controls](docs/dynamics.png)
-- **Idle** switches after a configurable wait. Preview idle forces that state until a press. The timer tracks keyboard activity observed during playback.
-- **Gradient** edits a custom Base. Choose a shape, choose one of five swatches and use Colour. Drag the three inner stops along the ramp. Across, Down, Radial, Slant, Spin and Mirror use the same ramp. When reactions use Gradient, dragging or recolouring a stop preserves the current base. Pick a shape to set the base to the custom gradient. Select one key as the origin. Opacity, speed, scale and reverse are shared by Base and Idle. [Gradient controls](docs/gradient.png)
+During playback, **Keyboard idle** measures time since the last observed key activity. Pick **Dim to 20%**, **Dim to 50%** or **Lights off** and choose the delay. **Shared timer** keeps normal brightness and lets individual layers switch to their own idle animations. **Layer idle fill** chooses the animation and its affected keys. **Test** forces idle, and **Wake** or a key press restores normal lighting. Choose **Use layer timers** to use separate delays as in older designs. Pausing the timeline pauses the timer.
 
-Each of Base, Reactive and Idle has its own affected keys. Select keys above, then press **Use selected keys** in the appropriate panel. The reaction mask limits which LEDs respond. A trigger outside that set can still launch a wave.
-
-By default, reactions use Windows key events in the focused window. For games, click **Focused window only** to opt into **Apex in background**, then enable mirroring and play. Windows Raw Input supplies keyboard events during that session. The app checks for USB 1038:1610 before mapping a position. It keeps short-lived effect events in memory without translating them to text or saving them. Switch mirroring off to unregister. Leaving Lighting clears the opt-in. The activity heatmap represents presses. The lighting engine uses digital events.
+By default, reactions and idle timing use Windows key events in the focused window. For games, click **Focused window only** to opt into **Apex in background**, then enable mirroring and play. Windows Raw Input supplies keyboard events during that session. The app checks for USB 1038:1610 before mapping a position. It keeps short-lived effect events in memory without translating them to text or saving them. Switch mirroring off to unregister. Leaving Lighting clears the opt-in. The activity heatmap represents presses. The lighting engine uses digital events.
 
 The public build includes original scenes. [Private scene libraries and compatibility](docs/scenes.md) explains the optional offline importer and reference tests.
 

@@ -12,7 +12,7 @@ python tools/compile_scenes.py sanitized-rgb-recipes-v1.json sanitized-1610-zone
 
 The catalogue contains ordered presets and steps. The zone file supplies HID codes, bitmap locations and adjusted plane coordinates. The compiler resolves each zone in order and preserves continuous foreground, optional aperture and background tracks, signed wavelength, gradient stops, duration and opacity. The compiled distances reflect that layout. The importer supports one resolved foundation per zone and rejects finite foundation repetition. See [the compiler](../tools/compile_scenes.py) for the exact accepted fields.
 
-Use the Base or Idle dropdown after restarting. Private entries follow the original effects. A saved design references the library by content fingerprint and index. Keep the matching library when moving a design. The editor refuses to load dependent designs if the library differs. Background input preferences and key events are never stored. Design files do not include onboard configuration data.
+Use Browse animations or Layer idle fill after restarting. Private entries follow the original effects. A saved design references the library by content fingerprint and index. Keep the matching library when moving a design. The editor refuses to load dependent designs if the library differs. Background input preferences and key events are never stored. Design files do not include onboard configuration data.
 
 ## Validation
 
@@ -28,6 +28,6 @@ Each layer can hold a scene with its own tracks, trigger keys, event types and o
 
 ## Editing a library scene
 
-Since version 4, each scene can store up to 16 track overrides with up to 24 stops each. A track groups zones sharing the same role, period, wavelength and stops. The distance at each zone stays intact. If Base and Idle use the same recipe they share its edits. Other designs and the source library stay unchanged. Reset track frees its override. The first stop stays at zero. Drag other stops within the interval between their neighbours. A single drag counts as one undo.
+Since version 4, each scene can store up to 16 track overrides with up to 24 stops each. A track groups zones sharing the same role, period, wavelength and stops. The distance at each zone stays intact. If the normal and idle animations use the same recipe they share its edits. Other designs and the source library stay unchanged. Reset track frees its override. The first stop stays at zero. Drag other stops within the interval between their neighbours. A single drag counts as one undo.
 
 The library fingerprint must match when opening a design that uses an imported scene or retains any imported track edits. Keep the matching Scenes.apexrgb beside the executable. The browser uses synthetic key activity for previews. The 12-second ruler wraps during playback without restarting the underlying effect.

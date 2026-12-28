@@ -70,3 +70,7 @@ Project the Nordic board procedurally from key pitch, cap dimensions and an adju
 Use one ordered layer stack on the right, with colour and motion visible together and a separate inspector for advanced scene details. Each layer owns its paint, animation, optional scene, blend, opacity and visibility. Allow insertion above the selected layer, duplicate, rename, delete, reorder, scroll, solo and undo. Preserve old designs by placing their paint below their effects. Use a bounded file parser and shared snapshots to avoid copying untouched layers.
 
 Provide one explicit mirror toggle independent of timeline play, pause, restart, stepping and scrubbing. Use the same lighting result for the display and USB, including colour auditions, gallery previews, solo and static frames. Exclude key labels, selection outlines and other editor chrome. Turning mirroring off, leaving Lighting and closing the window return control to the keyboard. Keep OLED submission separate.
+
+## Unified layer inspector
+
+Expose fill, spatial animation, brightness modulation, reactions and their input and output keys together. Keep the preset ramps visible. Use a common colour dialog for paint, track and gradient stops and reaction colours. Make layer effects independent of the current brush. Place inactivity timing and keyboard dimming above the layer controls. Keep existing per-layer idle artwork and legacy timeouts until a shared timer is chosen. The timer follows playback and observed key events. A manual idle preview must be reversible without changing artwork.

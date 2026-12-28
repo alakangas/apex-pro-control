@@ -9,6 +9,7 @@ pub const FILE_LIMIT: u64 = 8 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub paint: Colors,
+    pub brush: Option<Brush>,
     pub scene: Scene,
     pub name: String,
     pub visible: bool,
@@ -21,6 +22,7 @@ impl Default for Layer {
     fn default() -> Self {
         Self {
             paint: [CLEAR; 256],
+            brush: None,
             scene: crate::scene::DEFAULT,
             name: String::new(),
             visible: true,
@@ -35,6 +37,8 @@ impl Default for Layer {
 pub struct Studio {
     stack: Vec<Arc<Layer>>,
     pub brightness: u8,
+    /// None preserves independent legacy timers. Otherwise (seconds, idle brightness %).
+    pub idle: Option<(u8, u8)>,
 }
 impl Default for Studio {
     fn default() -> Self {
@@ -44,6 +48,7 @@ impl Default for Studio {
                 ..Layer::default()
             })],
             brightness: 100,
+            idle: None,
         }
     }
 }
@@ -56,7 +61,7 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     }
     c
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Brush {
     pub mode: usize,
     pub stops: [u32; 2],
@@ -126,7 +131,18 @@ impl Brush {
         }
         mix(self.stops[0], self.stops[1], t)
     }
+    pub fn apply(self, layer: &mut Layer, mask: &[bool; 256]) {
+        layer.brush = Some(self);
+        if self.mode >= 4 {
+            self.fill(&mut layer.paint, mask, |t| layer.scene.sample(t * 100.));
+        } else {
+            self.paint(&mut layer.paint, mask);
+        }
+    }
     pub fn paint(self, layer: &mut Colors, mask: &[bool; 256]) {
+        self.fill(layer, mask, |t| self.sample(t))
+    }
+    fn fill(self, layer: &mut Colors, mask: &[bool; 256], sample: impl Fn(f32) -> u32) {
         let keys: Vec<_> = layout()
             .into_iter()
             .filter(|k| mask[k.id])
@@ -152,7 +168,7 @@ impl Brush {
         for (id, x, y) in keys {
             let a = if r == l { 0.5 } else { (x - l) / (r - l) };
             let b = if d == u { 0.5 } else { (y - u) / (d - u) };
-            let v = if self.mode == 2 {
+            let v = if self.mode == 2 || self.mode == 5 {
                 (a - 0.5).hypot(b - 0.5)
             } else {
                 match self.direction {
@@ -167,7 +183,7 @@ impl Brush {
         let lo = points.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
         let hi = points.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
         for (id, v) in points {
-            layer[id] = self.sample((v - lo) / (hi - lo).max(f32::EPSILON))
+            layer[id] = sample((v - lo) / (hi - lo).max(f32::EPSILON))
         }
     }
 }
@@ -228,6 +244,9 @@ impl Studio {
         (0..self.count()).all(|i| self.slot(i).compatible(lib))
     }
     pub fn scenes_active(&self) -> bool {
+        if self.idle.is_some_and(|(_, level)| level < 100) {
+            return true;
+        }
         (0..self.count())
             .any(|i| self.layer(i).visible && self.layer(i).opacity > 0 && self.slot(i).animated())
     }
@@ -273,7 +292,15 @@ impl Studio {
                     frame[k.id] = crate::scene::composite(frame[k.id], c, layer.scene.composite);
                 }
             }
-            layer.scene.render(library, events, ms, &mut frame);
+            if let Some((delay, _)) = self.idle
+                && layer.scene.idle != 0
+            {
+                let mut scene = layer.scene;
+                scene.timeout = delay;
+                scene.render(library, events, ms, &mut frame);
+            } else {
+                layer.scene.render(library, events, ms, &mut frame);
+            }
             if layer.opacity == 100 && layer.effect == 0 {
                 continue;
             }
@@ -302,15 +329,31 @@ impl Studio {
                 frame[id] = mix(before[id], frame[id], alpha * layer.opacity as f32 / 100.);
             }
         }
-        if self.brightness != 100 {
+        let brightness = match self.idle {
+            Some((delay, level))
+                if events.idle || ms.saturating_sub(events.last) >= delay as u64 * 1000 =>
+            {
+                (self.brightness as u16 * level as u16 / 100) as u8
+            }
+            _ => self.brightness,
+        };
+        if brightness != 100 {
             for c in &mut frame {
-                *c = mix(0, *c, self.brightness as f32 / 100.);
+                *c = mix(0, *c, brightness as f32 / 100.);
             }
         }
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let mut b = b"APC1610v8".to_vec();
+        let extended = self.idle.is_some() || self.stack.iter().any(|l| l.brush.is_some());
+        let mut b = if extended {
+            let (delay, level) = self.idle.unwrap_or((0, 100));
+            let mut b = b"APC1610v9".to_vec();
+            b.extend([delay, level]);
+            b
+        } else {
+            b"APC1610v8".to_vec()
+        };
         b.extend((self.count() as u16).to_le_bytes());
         b.push(self.brightness);
         for layer in &self.stack {
@@ -324,6 +367,16 @@ impl Studio {
                 layer.name.len() as u8,
             ]);
             b.extend(layer.name.as_bytes());
+            if extended {
+                if let Some(brush) = layer.brush {
+                    b.extend([brush.mode as u8, brush.preset as u8, brush.direction as u8]);
+                    for c in brush.stops {
+                        b.extend(c.to_be_bytes());
+                    }
+                } else {
+                    b.push(255);
+                }
+            }
             for c in layer.paint {
                 b.extend(c.to_be_bytes());
             }
@@ -356,12 +409,22 @@ impl Studio {
         let mut s = Self {
             stack: Vec::new(),
             brightness: 100,
+            idle: None,
         };
-        let unified = bytes.starts_with(b"APC1610v8");
+        let global = bytes.starts_with(b"APC1610v9");
+        let unified = global || bytes.starts_with(b"APC1610v8");
         let compositing = unified || bytes.starts_with(b"APC1610v7");
         let multi = compositing || bytes.starts_with(b"APC1610v6");
         let body = if multi || bytes.starts_with(b"APC1610v5") {
             let mut tail = &bytes[9..];
+            if global {
+                let (cfg, r) = tail.split_at_checked(2)?;
+                if cfg[0] == 0 && cfg[1] != 100 || cfg[1] > 100 {
+                    return None;
+                }
+                s.idle = (cfg[0] != 0).then_some((cfg[0], cfg[1]));
+                tail = r;
+            }
             let n = if unified {
                 let (header, r) = tail.split_at_checked(3)?;
                 tail = r;
@@ -404,7 +467,33 @@ impl Studio {
                     if layer.name.chars().any(char::is_control) {
                         return None;
                     }
-                    let (paint, r) = r.split_at_checked(1024)?;
+                    tail = r;
+                    if global {
+                        let (&mode, r) = tail.split_first()?;
+                        tail = r;
+                        if mode != 255 {
+                            let (cfg, r) = tail.split_at_checked(10)?;
+                            tail = r;
+                            let stops = [
+                                u32::from_be_bytes(cfg[2..6].try_into().ok()?),
+                                u32::from_be_bytes(cfg[6..10].try_into().ok()?),
+                            ];
+                            if mode > 5
+                                || cfg[0] as usize >= PALETTES.len()
+                                || cfg[1] > 3
+                                || stops.iter().any(|&v| v > 0xffffff)
+                            {
+                                return None;
+                            }
+                            layer.brush = Some(Brush {
+                                mode: mode as usize,
+                                preset: cfg[0] as usize,
+                                direction: cfg[1] as usize,
+                                stops,
+                            });
+                        }
+                    }
+                    let (paint, r) = tail.split_at_checked(1024)?;
                     tail = r;
                     for (dst, c) in layer.paint.iter_mut().zip(paint.as_chunks::<4>().0) {
                         *dst = u32::from_be_bytes(*c);
@@ -732,4 +821,27 @@ mod tests {
         b.paint(&mut l, &mask);
         assert_eq!([l[4], l[22], l[7]], [0xffffff, 0, 0xffffff]);
     }
+}
+
+#[test]
+fn keyboard_idle_obeys_activity_and_preserves_layer_timers() {
+    let mut s = Studio::default();
+    s.slot_mut(0).idle = 1;
+    s.slot_mut(0).timeout = 3;
+    s.idle = Some((10, 100));
+    assert_ne!(s.at(9999)[4], 0);
+    assert_eq!(s.at(10000)[4], 0);
+    let mut events = crate::scene::Events::default();
+    events.hit(10001, 4);
+    assert_eq!(s.render(10001, &Library::default(), &events), s.frame());
+    s.slot_mut(0).idle = 0;
+    s.idle = Some((10, 20));
+    assert_eq!(s.at(10000)[4], mix(0, s.frame()[4], 0.2));
+    let mut file = s.encode(&[0; 640]);
+    assert_eq!(Studio::decode(&file).unwrap().0, s);
+    file[10] = 101;
+    assert!(Studio::decode(&file).is_none());
+    file[10] = 0;
+    file[9] = 0;
+    assert!(Studio::decode(&file).is_none());
 }

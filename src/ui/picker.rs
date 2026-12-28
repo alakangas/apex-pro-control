@@ -2,6 +2,7 @@ use super::*;
 use windows_sys::Win32::System::{DataExchange::*, Memory::*};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pick {
+    Sample(usize),
     Field,
     Hue,
     Channel(usize),
@@ -92,6 +93,17 @@ impl Picker {
     pub fn slide(&mut self, x: i32, y: i32) {
         let Some(op) = self.drag else { return };
         match op {
+            Pick::Sample(i) => {
+                let x0 = 53 + (i % 4) as i32 * 246;
+                let b = studio::Brush {
+                    mode: 3,
+                    preset: i,
+                    direction: 0,
+                    stops: [0; 2],
+                };
+                self.set(b.sample((x - x0) as f32 / 227.));
+                return;
+            }
             Pick::Field => {
                 self.sat = (x - 56).clamp(0, 359) as f32 / 359.;
                 self.value = 1. - (y - 450).clamp(0, 169) as f32 / 169.;
@@ -140,14 +152,14 @@ pub(super) fn pasted_hex(h: HWND) -> Option<u32> {
 impl App {
     pub(super) fn begin_colour(&mut self) {
         let a = self.studio.slot(self.slot);
-        let c = if !self.scenes {
+        let c = if !self.effect_picker {
             self.brush.stops[self.stop]
         } else if self.tracks {
             self.track_data()
                 .map_or(0, |(_, _, e)| e.stops[self.node.min(e.len as usize - 1)].1)
         } else if self.panel == 3 {
             a.stops[self.gradient_stop]
-        } else if self.dynamics && self.panel == 1 {
+        } else if self.reaction_target && self.panel == 1 {
             a.end_tint
         } else {
             a.tint
@@ -160,10 +172,10 @@ impl App {
         let Some(pick) = &self.picker else { return };
         let c = pick.colour;
         let a = copy.slot_mut(self.slot);
-        if !self.scenes {
+        if !self.effect_picker {
             let mut brush = self.brush;
             brush.stops[self.stop] = c;
-            brush.paint(&mut copy.layer_mut(self.slot).paint, &self.selected);
+            brush.apply(copy.layer_mut(self.slot), &self.selected);
         } else if self.tracks {
             if let Some((_, _, mut edit)) = self.track_data() {
                 edit.stops[self.node.min(edit.len as usize - 1)].1 = c;
@@ -178,10 +190,12 @@ impl App {
             }
         } else if self.panel == 3 {
             a.stops[self.gradient_stop] = c;
-            if a.colour_mode != 2 || a.kind == 0 {
+            if !self.reaction_target && self.brush.mode >= 4 && a.base == 0 {
+                self.brush.apply(copy.layer_mut(self.slot), &self.selected);
+            } else if a.colour_mode != 2 || a.kind == 0 {
                 a.base = 8;
             }
-        } else if self.dynamics && self.panel == 1 {
+        } else if self.reaction_target && self.panel == 1 {
             a.end_tint = c;
             a.colour_mode = 1;
         } else {
@@ -201,7 +215,7 @@ impl App {
                 self.recent.retain(|v| *v != c);
                 self.recent.insert(0, c);
                 self.recent.truncate(5);
-                let action = if !self.scenes {
+                let action = if !self.effect_picker {
                     Action::Color(c)
                 } else if self.tracks {
                     Action::Adjust(5, c as i32)
@@ -331,6 +345,27 @@ impl App {
             Action::Pick(Accept),
             true,
         );
+        p.fill((36, 688, 1008, 148), PANEL, 18);
+        p.label(
+            (52, 695, 948, 30),
+            "Sample a colour from a preset",
+            16,
+            INK,
+            false,
+        );
+        for (i, (name, _)) in studio::PALETTES.iter().enumerate() {
+            let x = 53 + (i % 4) as i32 * 246;
+            let y = 727 + (i / 4) as i32 * 51;
+            p.label((x, y, 229, 22), name, 14, DIM, false);
+            let mut brush = self.brush;
+            brush.mode = 3;
+            brush.preset = i;
+            for j in 0..228 {
+                p.fill((x + j, y + 24, 1, 16), brush.sample(j as f32 / 227.), 0);
+            }
+            self.controls
+                .push(((x, y + 22, 228, 21), Action::Pick(Pick::Sample(i))));
+        }
     }
 }
 #[test]
