@@ -14,7 +14,7 @@ Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same
 
 Click **+ Layer** to add a layer above the selected row. Drag a row to reorder, press **F2** to rename, or use the tools under the stack to move, duplicate or remove it. Scroll over the list for more layers. The eye controls visibility. **Solo** isolates a layer and **Select keys** recalls its coverage. Erase exposes lower layers. Painting black with Normal blending at full opacity turns the LEDs off.
 
-**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 13 opens versions 1–9. Designs with brush settings, precision reaction timing or a shared idle timer use version 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
+**Save design** remembers each layer’s last applied brush, colours, timing and OLED pixels. Preview 14 opens versions 1–10. Compositions use version 10 (APC1610vA). Designs without compositions continue to use versions 8 or 9. Save a separate copy for older builds. The editor supports up to 1,024 layers within an 8 MiB file limit. Large animated stacks may run more slowly.
 
 **Custom colour** previews changes directly on the layout. Drag the hue strip and colour square, adjust RGB, or paste a hex value such as #FF646E. Drag across any of the eight preset strips to sample a colour. The same dialog edits gradient stops, reactions and animation tracks. Enter accepts and Esc cancels. [Colour picker](docs/colour.png)
 
@@ -32,7 +32,16 @@ Select a layer on the right. **Colour** controls its usual appearance. Choose a 
 
 **Gradient · linear** and **Gradient · radial** paint a still. Drag an inner stop along the ramp and click its hex value to edit the colour. **Animated gradient** moves those colours across the board. Choose Across, Down, Radial, Slant, Spin or Mirror. Select one key and click **Origin from selection** to centre the effect there. Speed, scale, opacity and direction control the animation and idle artwork independently of the layer’s brightness pulse. [Gradient controls](docs/gradient.png)
 
-**Browse animations** opens a gallery. Hover to audition, click to use one or press Esc to cancel. Imported animations with editable tracks show **Edit tracks**. Select a track, adjust timing, drag its stops and edit colours or mask values. Changes stay in your design. [Gallery](docs/gallery.png) · [Track editor](docs/tracks.png)
+**Browse presets** opens the [gallery](docs/gallery.png). Hover to audition, choose one to replace this layer’s fill or press Esc to cancel. Imported colour presets open as editable copies. The activity preset uses digital presses. Choose **New composition** on a painted layer to start from scratch. [Editor specification and roadmap](docs/rgb-editor.md)
+
+![Nightfall with separate colour, mask and background parts](docs/tracks.png)
+
+**Edit parts** opens a composition. Choose a part from the numbered menu. **+ Part** adds, duplicates, reorders or removes parts. Copy a part and paste just its layout, timing or gradient into another one. **Layer settings** returns to the layer’s reactions, pulse and global speed controls.
+
+* Drag a stop and choose **Edit colour**. **Gradient tools** includes duplicate, reverse, distribute and solid. Hover over the eight small palettes beside the transport to audition a replacement. Blend controls interpolation between stops.
+* Set **Period** to the time for one cycle. **Wavelength → Cycle together** changes every key in sync. **Phase** shifts the starting colour. Scroll to fine-tune or use the menu to enter exact values.
+* Choose **Draw path**, click or drag through keys in order and choose **Use path**. The first key is purple. Undo restores the previous map. **Key map** also offers radial, mirrored and serpentine layouts and exact per-key distances. [Path example](docs/path.png)
+* Add a mask for animated opacity and brightness. Add a background to reveal another moving gradient through that mask. See [composition details and compatibility](docs/scenes.md).
 
 Use **Blend** to cycle Normal, Add, Screen, Multiply, Lighten, Darken and Difference. Solo previews the selected layer on black in Normal mode. Saving always includes the full stack.
 

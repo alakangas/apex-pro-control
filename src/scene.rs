@@ -3,6 +3,8 @@ use crate::{
     Colors, layout,
     studio::{PALETTES, mix},
 };
+mod composition;
+pub use composition::*;
 use sha2::{Digest, Sha256};
 #[derive(Default)]
 pub struct Library {
@@ -153,28 +155,40 @@ impl Track {
             Some(e) => (e.period, e.wave, &e.stops[..e.len as usize]),
             None => (self.period, self.wave, self.stops.as_slice()),
         };
-        let t = if period == 0 {
-            0
-        } else {
-            (time as u32 as f64 * (65536. / period as f64)) as i64
-        };
-        let k = if wave == 0 {
-            0
-        } else {
-            134217728 / wave as i64
-        };
-        let space = k * self.distance as i64 * 100 / scale.max(1) as i64;
-        let phase = (((if reverse { -t } else { t }) << 16) - space) as u32 >> 16;
-        let (mut pos, mut c) = stops[0];
-        for &(next, v) in &stops[1..] {
-            if phase < (next as u32) * 256 {
-                return blend(c, v, (phase - pos as u32 * 256) / (next - pos) as u32);
-            }
-            pos = next;
-            c = v;
-        }
-        c
+        let phase = phase_at(time, scale, reverse, period, wave, self.distance.into());
+        ramp(stops, phase, 0)
     }
+}
+fn phase_at(time: u64, scale: u8, reverse: bool, period: u16, wave: i16, distance: i32) -> u32 {
+    let t = if period == 0 {
+        0
+    } else {
+        (time as u32 as f64 * (65536. / period as f64)) as i64
+    };
+    let k = if wave == 0 {
+        0
+    } else {
+        134217728 / wave as i64
+    };
+    let space = k * distance as i64 * 100 / scale.max(1) as i64;
+    ((if reverse { -t } else { t }) << 16).wrapping_sub(space) as u32 >> 16
+}
+fn ramp(stops: &[(u8, u32)], phase: u32, curve: u8) -> u32 {
+    let (mut pos, mut c) = stops[0];
+    for &(next, v) in &stops[1..] {
+        if phase < (next as u32) * 256 {
+            let step = phase - pos as u32 * 256;
+            let width = (next - pos) as u32;
+            return if curve == 0 {
+                blend(c, v, step / width)
+            } else {
+                interpolate(c, v, step as f32 / (width * 256) as f32, curve)
+            };
+        }
+        pos = next;
+        c = v;
+    }
+    c
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Edit {
@@ -450,7 +464,11 @@ impl Scene {
                 return false;
             }
         }
-        let id = self.base.max(self.idle) as usize;
+        let id = [self.base, self.idle]
+            .into_iter()
+            .filter(|&v| v != LOCAL)
+            .max()
+            .unwrap_or(0) as usize;
         id < BUILTINS.len() || (self.library == lib.id && id - BUILTINS.len() < lib.entries.len())
     }
     pub fn animated(&self) -> bool {
@@ -504,8 +522,8 @@ impl Scene {
             radius,
         ] = take(b)?;
         let tint = u32::from_be_bytes(take(b)?);
-        if base > 72
-            || idle > 72
+        if base > LOCAL
+            || idle > LOCAL
             || rev > 1
             || kind > 4
             || tint > 0xffffff
@@ -581,6 +599,16 @@ impl Scene {
         self.stops[4]
     }
     pub fn render(&self, lib: &Library, events: &Events, ms: u64, frame: &mut Colors) {
+        self.render_parts(lib, events, ms, frame, &[None, None])
+    }
+    pub fn render_parts(
+        &self,
+        lib: &Library,
+        events: &Events,
+        ms: u64,
+        frame: &mut Colors,
+        parts: &[Option<std::sync::Arc<Composition>>; 2],
+    ) {
         if !self.animated() {
             return;
         }
@@ -596,7 +624,11 @@ impl Scene {
                     .entries
                     .get((index - 9) as usize)
                     .is_some_and(|r| r.zones.iter().any(|z| z.kind == 4));
-        if index == 1 {
+        if index == LOCAL {
+            if let Some(c) = &parts[idle as usize] {
+                c.render(time, self, &mut bg);
+            }
+        } else if index == 1 {
             bg.fill(0)
         } else if (2..=6).contains(&index) {
             let stops = PALETTES[index as usize - 1].1;

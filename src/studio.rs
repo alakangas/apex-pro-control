@@ -1,7 +1,7 @@
 //! Editable RGB layers. Only the flattened frame crosses the USB boundary.
 use crate::{Colors, layout, load_design};
 pub const CLEAR: u32 = 0x1000000;
-use crate::scene::{Library, Scene};
+use crate::scene::{Composition, LOCAL, Library, Scene};
 use std::sync::Arc;
 // Keep old versions readable, including their separate paint and scene stacks.
 pub const MAX_LAYERS: usize = 1024;
@@ -11,6 +11,7 @@ pub struct Layer {
     pub paint: Colors,
     pub brush: Option<Brush>,
     pub scene: Scene,
+    pub local: [Option<Arc<Composition>>; 2],
     pub name: String,
     pub visible: bool,
     pub opacity: u8,
@@ -18,12 +19,59 @@ pub struct Layer {
     pub period: u8,
     pub reverse: bool,
 }
+impl Layer {
+    pub fn select_source(&mut self, id: u8, idle: bool, lib: &Library) {
+        let idx = idle as usize;
+        let mut target = id;
+        self.local[idx] = None;
+        if let Some(r) = id.checked_sub(9).and_then(|i| lib.entries.get(i as usize)) {
+            if r.activity() {
+                target = 7;
+            } else {
+                self.local[idx] = Some(Arc::new(r.expand(id, &self.scene)));
+                target = LOCAL;
+            }
+        }
+        if idle {
+            self.scene.idle = target
+        } else {
+            self.scene.base = target
+        }
+        if ![self.scene.base, self.scene.idle]
+            .iter()
+            .any(|id| (9..=72).contains(id))
+            && self.scene.edits.iter().all(|e| e.recipe == 0)
+        {
+            self.scene.library = [0; 16];
+        }
+    }
+    pub fn detach(&mut self, lib: &Library) {
+        let ids = [self.scene.base, self.scene.idle];
+        for (i, id) in ids.into_iter().enumerate() {
+            if (9..=72).contains(&id) {
+                self.select_source(id, i == 1, lib);
+            }
+        }
+        for e in &mut self.scene.edits {
+            if e.recipe != 0
+                && ids.contains(&e.recipe)
+                && lib.entries.get(e.recipe as usize - 9).is_some()
+            {
+                *e = Default::default();
+            }
+        }
+        if self.scene.edits.iter().all(|e| e.recipe == 0) {
+            self.scene.library = [0; 16];
+        }
+    }
+}
 impl Default for Layer {
     fn default() -> Self {
         Self {
             paint: [CLEAR; 256],
             brush: None,
             scene: crate::scene::DEFAULT,
+            local: [None, None],
             name: String::new(),
             visible: true,
             opacity: 100,
@@ -297,9 +345,11 @@ impl Studio {
             {
                 let mut scene = layer.scene;
                 scene.timeout = delay;
-                scene.render(library, events, ms, &mut frame);
+                scene.render_parts(library, events, ms, &mut frame, &layer.local);
             } else {
-                layer.scene.render(library, events, ms, &mut frame);
+                layer
+                    .scene
+                    .render_parts(library, events, ms, &mut frame, &layer.local);
             }
             if layer.opacity == 100 && layer.effect == 0 {
                 continue;
@@ -345,7 +395,12 @@ impl Studio {
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let extended = self.idle.is_some()
+        let owned = self
+            .stack
+            .iter()
+            .any(|l| l.local.iter().any(Option::is_some));
+        let extended = owned
+            || self.idle.is_some()
             || self.stack.iter().any(|l| {
                 l.brush.is_some()
                     || !l.scene.duration_ms.is_multiple_of(100)
@@ -354,7 +409,7 @@ impl Studio {
             });
         let mut b = if extended {
             let (delay, level) = self.idle.unwrap_or((0, 100));
-            let mut b = b"APC1610v9".to_vec();
+            let mut b = if owned { b"APC1610vA" } else { b"APC1610v9" }.to_vec();
             b.extend([delay, level]);
             b
         } else {
@@ -363,6 +418,15 @@ impl Studio {
         b.extend((self.count() as u16).to_le_bytes());
         b.push(self.brightness);
         for layer in &self.stack {
+            if owned {
+                for c in &layer.local {
+                    if let Some(c) = c {
+                        c.encode(&mut b)
+                    } else {
+                        b.push(0);
+                    }
+                }
+            }
             let a = &layer.scene;
             b.extend([
                 layer.visible as u8,
@@ -420,7 +484,8 @@ impl Studio {
             brightness: 100,
             idle: None,
         };
-        let global = bytes.starts_with(b"APC1610v9");
+        let owned = bytes.starts_with(b"APC1610vA");
+        let global = owned || bytes.starts_with(b"APC1610v9");
         let unified = global || bytes.starts_with(b"APC1610v8");
         let compositing = unified || bytes.starts_with(b"APC1610v7");
         let multi = compositing || bytes.starts_with(b"APC1610v6");
@@ -455,6 +520,15 @@ impl Studio {
             for _ in 0..n {
                 let mut timing = None;
                 let mut layer = Layer::default();
+                if owned {
+                    for c in &mut layer.local {
+                        if *tail.first()? == 0 {
+                            tail = &tail[1..];
+                        } else {
+                            *c = Some(Arc::new(Composition::decode(&mut tail)?));
+                        }
+                    }
+                }
                 if multi {
                     let (cfg, r) = tail.split_at_checked(2)?;
                     tail = r;
@@ -568,17 +642,29 @@ impl Studio {
                     a.delay_ms = delay;
                     a.curve = curve;
                 }
+                if a.base == LOCAL && layer.local[0].is_none()
+                    || a.idle == LOCAL && layer.local[1].is_none()
+                {
+                    return None;
+                }
                 layer.scene = a;
                 s.stack.push(Arc::new(layer));
             }
             tail
         } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v4") {
             let mut a = Scene::decode(&mut tail)?;
+            if a.base == LOCAL || a.idle == LOCAL {
+                return None;
+            }
             a.decode_edits(&mut tail)?;
             s.append(a);
             tail
         } else if let Some(mut tail) = bytes.strip_prefix(b"APC1610v3") {
-            s.append(Scene::decode(&mut tail)?);
+            let a = Scene::decode(&mut tail)?;
+            if a.base == LOCAL || a.idle == LOCAL {
+                return None;
+            }
+            s.append(a);
             tail
         } else {
             bytes.strip_prefix(b"APC1610v2")?

@@ -3,6 +3,13 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Menu {
     Fill,
+    Parts,
+    Interpolation,
+    AddPart,
+    Spatial,
+    Clock,
+    Wave,
+    Stops,
     Direction,
     Motion,
     Shape,
@@ -113,6 +120,9 @@ impl App {
         let l = self.studio.layer(self.slot);
         let a = &l.scene;
         match menu {
+            Parts | AddPart | Spatial | Clock | Wave | Stops | Interpolation => {
+                self.part_menu(menu)
+            }
             Fill => {
                 let mut out = list(
                     &PAINT,
@@ -125,7 +135,19 @@ impl App {
                     a.base == 8,
                 ));
                 out.push((
-                    "Browse animations…".into(),
+                    if l.local[0].is_some() && a.base < 9 {
+                        "Resume composition…"
+                    } else if a.base >= 9 {
+                        "Edit parts…"
+                    } else {
+                        "New composition…"
+                    }
+                    .into(),
+                    Action::EditTracks(0),
+                    false,
+                ));
+                out.push((
+                    "Browse presets…".into(),
                     Action::Recipe(false),
                     a.base != 0 && a.base != 8,
                 ));
@@ -211,7 +233,7 @@ impl App {
                 .collect(),
         }
     }
-    fn dropdown(&mut self, p: &Paint, area: Area, title: &str, menu: Menu) {
+    pub(super) fn dropdown(&mut self, p: &Paint, area: Area, title: &str, menu: Menu) {
         let (x, y, w, h) = area;
         let action = Action::Drop(menu);
         p.fill(
@@ -307,7 +329,7 @@ impl App {
         let name = if a.idle == 0 {
             "No change".into()
         } else {
-            self.recipe_name(a.idle)
+            self.source_name(self.slot, true)
         };
         self.button(
             p,
@@ -320,7 +342,7 @@ impl App {
             self.button(
                 p,
                 (1238, 746, 81, 31),
-                "Tracks",
+                "Parts",
                 Action::EditTracks(2),
                 false,
             );
@@ -372,7 +394,7 @@ impl App {
             self.button(
                 p,
                 (365, 440, 188, 32),
-                "Browse animations",
+                "Browse presets",
                 Action::Recipe(false),
                 false,
             );
@@ -428,7 +450,7 @@ impl App {
                 self.button(p, (391, 573, 162, 33), "Fill selection", Action::Fill, true);
             }
         } else if a.base != 0 {
-            let name = self.recipe_name(a.base);
+            let name = self.source_name(self.slot, false);
             self.button(
                 p,
                 (52, 488, 501, 35),
@@ -450,14 +472,14 @@ impl App {
                 self.button(
                     p,
                     (52, 570, 165, 33),
-                    "Edit tracks",
+                    "Edit parts",
                     Action::EditTracks(0),
                     false,
                 );
             }
             p.label(
                 (if a.base >= 9 { 226 } else { 52 }, 570, 328, 33),
-                "Choose a paint fill to reveal painted keys.",
+                &self.part_summary(),
                 14,
                 DIM,
                 false,
@@ -467,6 +489,7 @@ impl App {
         }
         p.label((600, 440, 94, 32), "Motion", 18, INK, false);
         let l = self.studio.layer(self.slot);
+        let resume = l.local[0].is_some();
         let (effect, reverse) = (l.effect, l.reverse);
         self.dropdown(
             p,
@@ -517,7 +540,7 @@ impl App {
         } else {
             p.label(
                 (600, 534, 420, 29),
-                "Move colours through a group of keys.",
+                "Build gradients, paths and masks from scratch.",
                 15,
                 DIM,
                 false,
@@ -525,8 +548,12 @@ impl App {
             self.button(
                 p,
                 (600, 573, 192, 32),
-                "Animated gradient",
-                Action::Shape(a.shape),
+                if resume {
+                    "Resume composition"
+                } else {
+                    "New composition"
+                },
+                Action::EditTracks(0),
                 false,
             );
             self.keys_menu(p, (800, 573, 227, 32), 0);

@@ -39,11 +39,7 @@ impl App {
         let count = scene::BUILTINS.len() + self.library.entries.len();
         let pages = count.div_ceil(9);
         let ms = start.elapsed().as_millis() as u64;
-        let name = if idle {
-            "Idle animations"
-        } else {
-            "Animations"
-        };
+        let name = if idle { "Idle presets" } else { "Presets" };
         p.fill((36, 430, 200, 197), PANEL, 20);
         p.label((51, 442, 168, 30), name, 19, INK, true);
         p.label(
@@ -147,6 +143,40 @@ impl App {
             INK,
             true,
         );
+        if self.tracks
+            && let Some((_, _, part)) = self.track_data()
+        {
+            if part.role == 1 {
+                self.button(
+                    p,
+                    (815, 803, 105, 32),
+                    "Opacity fade",
+                    Action::Adjust(Op::Mask, 0),
+                    false,
+                );
+                self.button(
+                    p,
+                    (927, 803, 108, 32),
+                    "Light pulse",
+                    Action::Adjust(Op::Mask, 1),
+                    false,
+                );
+            } else {
+                for (i, (_, stops)) in studio::PALETTES.iter().enumerate() {
+                    let x = 815 + 28 * i as i32;
+                    let a = Action::Adjust(Op::Palette, i as i32);
+                    let rect = (x, 803, 25, 32);
+                    if self.hover == Some(a) {
+                        p.fill(rect, INK, 7);
+                    }
+                    for (n, c) in stops.iter().enumerate() {
+                        p.fill((x + 2 + n as i32 * 3, 808, 3, 22), *c, 0);
+                    }
+                    self.controls.push((rect, a));
+                }
+            }
+            return;
+        }
         self.button(p, (815, 803, 115, 32), "Select same", Action::Same, false);
         self.button(p, (935, 803, 100, 32), "Erase", Action::Erase, false);
     }

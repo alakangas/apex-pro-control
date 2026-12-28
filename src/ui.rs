@@ -78,7 +78,8 @@ enum Action {
     Glow,
     Tilt(i8),
     Tracks,
-    Adjust(u8, i32),
+    Adjust(Op, i32),
+    Numeric(Op),
     React(u8),
     Tint(u32),
     EditTint(u32),
@@ -143,6 +144,11 @@ struct App {
     tilt: u8,
     board: Option<board::Board>,
     tracks: bool,
+    track_idle: bool,
+    numeric: Option<(Op, String)>,
+    copied_part: Option<scene::Part>,
+    tracing: bool,
+    route: Option<Vec<u8>>,
     reaction_target: bool,
     group: usize,
     node: usize,
@@ -186,7 +192,7 @@ thread_local! {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
         ramp_x:266,ramp_w:500,gradient_stop:1,effect_picker:false,panel:0,slot:0,solo:false,library:Default::default(),events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
-        gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tilt:40,board:None,tracks:false,reaction_target:false,group:0,node:0,rename:None,row_offset:0,move_row:None,playing:None,elapsed:0,sampling:Default::default(),displayed:[0;256],stream:None,stopping:false,saved:studio::Studio::default(),saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::Studio::default(),brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        gauge:None,test_clock:None,since:[0;256],released:[0;256],gallery:None,scrub:false,sliding:None,glow:false,tilt:40,board:None,tracks:false,track_idle:false,numeric:None,copied_part:None,tracing:false,route:None,reaction_target:false,group:0,node:0,rename:None,row_offset:0,move_row:None,playing:None,elapsed:0,sampling:Default::default(),displayed:[0;256],stream:None,stopping:false,saved:studio::Studio::default(),saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::Studio::default(),brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
@@ -313,6 +319,7 @@ use picker::Pick;
 mod hall;
 mod tracks;
 use effects::*;
+use tracks::Op;
 impl App {
     fn hit(&self, x: i32, y: i32) -> Option<Action> {
         if self.tab == 0
@@ -535,7 +542,17 @@ impl App {
         }
         p.fill((36, 851, 1008, 1), 0x2a2d37, 0);
         let hint=match self.hover {
+            _ if self.numeric.is_some()=>Some("Enter accepts the number. Esc cancels.".into()),
             _ if self.picker.is_some()=>Some("Enter uses this colour. Esc cancels. Click Original to reset.".into()),
+            Some(Action::Adjust(Op::Palette,i))=>studio::PALETTES.get(i as usize).map(|p|format!("{}   ·   Click to replace this gradient. Motion and key layout stay the same.",p.0)),
+            Some(Action::Drop(Menu::Interpolation))=>Some("How adjacent stops blend. Hold creates sharp stripes. Hue follows the colour wheel in the chosen direction.".into()),
+            Some(Action::Numeric(Op::Phase))=>Some("Shift the starting point of this part without changing its period or key layout.".into()),
+            Some(Action::Drop(Menu::Clock))=>Some("One full cycle in milliseconds. Scroll to fine-tune or hold Shift for steps of 10. Zero freezes the pattern.".into()),
+            Some(Action::Drop(Menu::Wave))=>Some("Distance per repeat. Set zero for a colour cycle. Scroll by one unit or Shift + scroll by ten.".into()),
+            Some(Action::Drop(Menu::Parts))=>Some("Each part has independent colours, keys and timing. Later parts take priority within the same role.".into()),
+            Some(Action::Drop(Menu::AddPart))=>Some("Add a colour, mask or background on the selected keys. Duplicate to start from this part.".into()),
+            Some(Action::SlideStop) if self.tracks=>Some("Drag to move a stop. The first stays at zero. Add stop samples the gradient to the right.".into()),
+            _ if self.route.is_some()=>Some("Click or drag over keys in order. Click again to remove. Use path commits the route in one undo step.".into()),
             Some(Action::Tilt(_))=>Some("Scroll over the keyboard to tilt it. Click the angle to return to 40°. Lighting stays unchanged.".into()),
             Some(Action::Drop(Menu::Timing(_)))=>Some("Scroll for 1 ms steps or Shift + scroll for 10 ms. Very short reactions may show only one frame.".into()),
             Some(Action::Sampling(true))=>Some("Estimate one colour update every 30 ms. The real keyboard’s timing may differ.".into()),
@@ -575,6 +592,10 @@ impl App {
             Some(Action::Refresh)=>Some("Refresh the USB connection".into()),
             Some(Action::Same)=>Some("Select all keys matching the selected colour.".into()),
             Some(Action::Visibility(i)) if i<self.studio.count()=>Some(if self.studio.layer(i).visible{"Hide this layer"}else{"Show this layer"}.into()),
+            Some(Action::Key(id)) if self.tracks && self.tab==0=>layout().iter().find(|k|k.id==id).map(|k|{
+              let distance=self.track_data().and_then(|(_,_,p)|p.keys.into_iter().find(|v|v.0 as usize==id)).map_or("Outside this part".into(),|(_,d)|format!("Distance {d}  ·  {:.3} units",d as f32/32.));
+              format!("{}   ·   #{:06X}   ·   {distance}",k.label,self.displayed[id])
+            }),
             Some(Action::Key(id)) if self.tab==0=>layout().iter().find(|k|k.id==id).map(|k|format!("{}   ·   #{:06X}   ·   Right-click to sample the final colour",k.label,self.displayed[id])),
             Some(Action::Color(_)|Action::Preset(_)|Action::Direction(_))=>Some("Click to fill the selection in this layer. Ctrl+Z undoes a fill.".into()),
             Some(Action::Drop(Menu::Fill))=>Some("Choose a paint brush or an animation. Switching to paint reveals the colours saved underneath.".into()),
@@ -721,6 +742,7 @@ impl App {
         let board = self.board.as_mut().unwrap();
         board.paint(p, &colours, &marked, self.hover, &self.pixels, self.glow);
         board.controls(&mut self.controls);
+        self.route_overlay(p);
         if let Some((x, y, _, _)) = self.drag {
             let (a, b) = self.point;
             let (l, t, w, h) = (x.min(a), y.min(b), (x - a).abs(), (y - b).abs());
@@ -744,12 +766,30 @@ impl App {
         if self.tracks && self.track_data().is_some() {
             self.track_editor(p);
         } else {
+            self.route = None;
             self.tracks = false;
             self.paint_editor(p);
         }
     }
     fn preview_design(&self) -> studio::Studio {
         let mut preview = self.studio.clone();
+        if let Some(route) = &self.route
+            && !route.is_empty()
+            && let Some(part) = self.edit_part(&mut preview)
+        {
+            part.route(route);
+        }
+        if self.tracks
+            && let Some(Action::Adjust(Op::Palette, i)) = self.hover
+            && let Some((_, palette)) = studio::PALETTES.get(i as usize)
+            && let Some(part) = self.edit_part(&mut preview)
+        {
+            part.stops = palette
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| ((i * 255 / 6) as u8, c))
+                .collect();
+        }
         let mut brush = self.brush;
         match self.hover {
             Some(Action::Color(c)) => brush.stops[self.stop] = c,
@@ -1258,15 +1298,24 @@ impl App {
         self.undo
             .push((self.studio.clone(), self.pixels, self.slot));
     }
+    fn restore_editor(&mut self) {
+        let (editing, part, node) = (self.tracks, self.group, self.node);
+        self.show_slot();
+        if editing && let Some((_, count, _)) = self.track_data() {
+            self.tracks = true;
+            self.group = part.min(count - 1);
+            self.node = node.min(self.track_data().unwrap().2.stops.len() - 1);
+        }
+    }
     fn undo(&mut self) {
         if let Some((colors, pixels, slot)) = self.undo.pop() {
             self.redo
                 .push((self.studio.clone(), self.pixels, self.slot));
             self.studio = colors;
             self.slot = slot.min(self.studio.count() - 1);
-            self.show_slot();
+            self.restore_editor();
             self.pixels = pixels;
-            self.status = "Display edit undone.".into();
+            self.status = "Edit undone.".into();
         }
     }
     fn submit(&mut self, h: HWND, r: Request) {
@@ -1362,6 +1411,9 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
+        if self.route.is_some() && matches!(a, Action::File(true)) {
+            self.adjust(Op::ApplyPath, 0);
+        }
         if self.picker.is_some() && !matches!(a, Action::Pick(_) | Action::Stream) {
             return;
         }
@@ -1409,6 +1461,7 @@ impl App {
         }
         match a {
             Action::Tab(t) => {
+                self.route = None;
                 if t != 0 {
                     self.board = None;
                 }
@@ -1518,6 +1571,14 @@ impl App {
             },
             Action::KeyUndo => self.keys.undo(),
             Action::Key(id) => {
+                if let Some(route) = &mut self.route {
+                    if let Some(i) = route.iter().position(|k| *k == id as u8) {
+                        route.remove(i);
+                    } else {
+                        route.push(id as u8);
+                    }
+                    return;
+                }
                 if self.studio.slot(self.slot).kind != 0 || self.studio.slot(self.slot).base == 7 {
                     self.play(h);
                     self.events
@@ -1573,6 +1634,32 @@ impl App {
                 self.begin_colour();
             }
             Action::EditTracks(panel) => {
+                self.track_idle = panel == 2;
+                self.events.idle = self.track_idle;
+                let id = if self.track_idle {
+                    self.studio.slot(self.slot).idle
+                } else {
+                    self.studio.slot(self.slot).base
+                };
+                if id != scene::LOCAL {
+                    self.checkpoint();
+                    let l = self.studio.layer_mut(self.slot);
+                    l.detach(&self.library);
+                    if id < 9 && l.local[0].is_some() {
+                        l.scene.base = scene::LOCAL;
+                        self.play(h);
+                    } else if id < 9 {
+                        let mut c = scene::Composition::default();
+                        if layout().iter().any(|k| self.selected[k.id]) {
+                            c.parts[0].map(0, 41, &self.selected);
+                        }
+                        l.local[0] = Some(c.into());
+                        l.scene.base = scene::LOCAL;
+                        l.scene.mask[0].fill(true);
+                        self.play(h);
+                    }
+                }
+                self.tracks = false;
                 self.effect_picker = true;
                 self.panel = panel;
                 self.action(h, Action::Tracks);
@@ -1583,7 +1670,15 @@ impl App {
                 } else {
                     self.studio.slot(self.slot).base
                 };
-                self.gallery = Some((idle, id as usize / 9, Instant::now()));
+                self.gallery = Some((
+                    idle,
+                    if id == scene::LOCAL {
+                        0
+                    } else {
+                        id as usize / 9
+                    },
+                    Instant::now(),
+                ));
                 self.focus = None;
                 unsafe {
                     SetTimer(h, 5, 66, None);
@@ -1600,35 +1695,40 @@ impl App {
                 if let Some((idle, ..)) = self.gallery {
                     self.close_gallery(h);
                     self.checkpoint();
-                    let a = self.studio.slot_mut(self.slot);
-                    if idle {
-                        a.idle = id;
-                    } else {
-                        a.base = id;
-                    }
-                    a.library =
-                        if a.base >= 9 || a.idle >= 9 || a.edits.iter().any(|e| e.recipe != 0) {
-                            self.library.id
-                        } else {
-                            [0; 16]
-                        };
+                    let l = self.studio.layer_mut(self.slot);
+                    l.detach(&self.library);
+                    l.select_source(id, idle, &self.library);
+                    self.tracks = id >= 9 && l.local[idle as usize].is_some();
+                    self.track_idle = idle;
+                    self.effect_picker = true;
+                    self.node = 0;
+                    self.group = 0;
+                    self.route = None;
                     self.events = scene::Events {
-                        idle: false,
+                        idle: idle && id != 0,
                         ..Default::default()
                     };
                     self.elapsed = 0;
                     self.playing = None;
                     self.play(h);
                     self.status =
-                        "Scene selected. Use Mirror keyboard to control live output.".into();
+                        "Preset applied to this layer. Undo restores the previous fill.".into();
                 }
             }
             Action::Tracks => {
+                if self.route.is_some() {
+                    self.adjust(Op::ApplyPath, 0);
+                }
                 self.tracks = !self.tracks;
+                if !self.tracks && self.track_idle {
+                    self.events.idle = false;
+                    self.events.last = self.time();
+                }
                 self.group = 0;
                 self.node = 0;
                 self.focus = None;
             }
+            Action::Numeric(code) => self.numeric = Some((code, String::new())),
             Action::Adjust(code, d) => self.adjust(code, d),
             Action::Glow => self.glow = !self.glow,
             Action::Tilt(step) => {
@@ -1666,6 +1766,7 @@ impl App {
                 self.checkpoint();
                 self.studio.slot_mut(self.slot).shape = i;
                 self.studio.slot_mut(self.slot).base = 8;
+
                 self.play(h);
             }
             Action::SetOrigin => {
@@ -1678,6 +1779,7 @@ impl App {
                 self.checkpoint();
                 self.studio.slot_mut(self.slot).origin = k.id as u8;
                 self.studio.slot_mut(self.slot).base = 8;
+
                 self.play(h);
             }
             Action::Flip => {
@@ -1915,7 +2017,7 @@ impl App {
                         .push((self.studio.clone(), self.pixels, self.slot));
                     self.studio = studio;
                     self.slot = slot.min(self.studio.count() - 1);
-                    self.show_slot();
+                    self.restore_editor();
                     self.pixels = pixels;
                     self.status = "Preview edit redone.".into()
                 }
@@ -1999,7 +2101,10 @@ impl App {
             Action::Bitmap => unsafe {
                 PostMessageW(h, WM_APP + 2, 0, 0);
             },
-            Action::Custom => self.begin_colour(),
+            Action::Custom => {
+                self.effect_picker = true;
+                self.begin_colour()
+            }
             Action::Pick(op) => self.choose_colour(h, op),
             Action::Clear => self.pixels.fill(0),
             Action::Invert => self.pixels.iter_mut().for_each(|v| *v = !*v),
@@ -2218,6 +2323,28 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     "Device change detected. Reload the snapshot and check the active slot.".into();
             }
         }),
+        WM_CHAR if APP.with_borrow(|s| s.numeric.is_some()) => APP.with_borrow_mut(|s| {
+            if let Some((code, text)) = &mut s.numeric {
+                if wp == 8 {
+                    text.pop();
+                } else if let Some(c) = char::from_u32(wp as u32)
+                    && text.len() < 6
+                    && (c.is_ascii_digit()
+                        || c == '-'
+                            && text.is_empty()
+                            && matches!(code, Op::Wavelength | Op::Distance))
+                {
+                    text.push(c);
+                }
+            }
+        }),
+        WM_KEYDOWN if APP.with_borrow(|s| s.numeric.is_some()) => APP.with_borrow_mut(|s| {
+            if wp == 13 {
+                s.commit_number();
+            } else if wp == 27 {
+                s.numeric = None;
+            }
+        }),
         WM_CHAR if APP.with_borrow(|s| s.rename.is_some()) => APP.with_borrow_mut(|s| {
             if let Some(name) = &mut s.rename {
                 if wp == 8 {
@@ -2308,7 +2435,11 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_INPUT => {
             if APP.with_borrow(|s| {
-                s.rename.is_none() && s.playing.is_some() && s.background && s.stream.is_some()
+                s.numeric.is_none()
+                    && s.rename.is_none()
+                    && s.playing.is_some()
+                    && s.background
+                    && s.stream.is_some()
             }) && let Some((id, down)) = board_input(lp)
             {
                 APP.with_borrow_mut(|s| s.trigger(id, down));
@@ -2336,6 +2467,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     s.trigger(id, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN));
                 }
                 if msg == WM_KEYDOWN && wp == 27 {
+                    s.route = None;
                     s.unmirror(h);
                     s.pause(h);
                 }
@@ -2388,6 +2520,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                     }
                 }
                 27 => {
+                    s.route = None;
                     s.focus = None;
                     s.unmirror(h);
                 }
@@ -2404,9 +2537,34 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             let x = ((pt.x - dx) as f32 / scale) as i32;
             let y = ((pt.y - dy) as f32 / scale) as i32;
             APP.with_borrow_mut(|s| {
+                if s.numeric.is_some() {
+                    return;
+                }
                 if s.tab == 0 && s.gallery.is_none() && s.picker.is_none() {
                     let step =
                         ((wp >> 16) as i16).signum() * if GetKeyState(16) < 0 { 10 } else { 1 };
+                    if s.tracks
+                        && let Some(action) = s.hit(x, y)
+                    {
+                        let code = match action {
+                            Action::Drop(Menu::Clock) => Op::Period,
+                            Action::Drop(Menu::Wave) => Op::Wavelength,
+                            Action::Adjust(
+                                i @ (Op::Stop
+                                | Op::Period
+                                | Op::Wavelength
+                                | Op::Position
+                                | Op::Alpha
+                                | Op::Light),
+                                _,
+                            ) => i,
+                            _ => Op::Select,
+                        };
+                        if code != Op::Select {
+                            s.adjust(code, step as i32);
+                            return;
+                        }
+                    }
                     if let Some(Action::Drop(Menu::Timing(delay))) = s.hit(x, y) {
                         let a = s.studio.slot(s.slot);
                         let v = if delay { a.delay_ms } else { a.duration_ms };
@@ -2467,7 +2625,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             if msg == WM_MOUSEMOVE
                 && (wp & 1 == 0
                     || APP.with_borrow(|s| {
-                        !s.scrub
+                        !s.tracing
+                            && !s.scrub
                             && s.picker.as_ref().is_none_or(|a| a.drag.is_none())
                             && s.sliding.is_none()
                             && s.move_row.is_none()
@@ -2507,6 +2666,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             }
             APP.with_borrow_mut(|s| {
                 if msg == WM_LBUTTONDOWN {
+                    s.numeric = None;
                     s.finish_name(true);
                     s.focus = None;
                     s.hover = None;
@@ -2539,7 +2699,13 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         Some(Action::Track) => s.tracking = true,
                         Some(Action::Level(i)) => s.action(h, Action::Level(i)),
                         Some(Action::Key(id)) => {
-                            s.drag = Some((x, y, s.selected, GetKeyState(17) < 0));
+                            s.tracing = s
+                                .route
+                                .as_ref()
+                                .is_some_and(|route| !route.contains(&(id as u8)));
+                            if s.route.is_none() {
+                                s.drag = Some((x, y, s.selected, GetKeyState(17) < 0));
+                            }
                             s.action(h, Action::Key(id));
                             return;
                         }
@@ -2549,6 +2715,14 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         }
                         None => (),
                     }
+                }
+                if msg == WM_MOUSEMOVE
+                    && s.tracing
+                    && let Some(Action::Key(id)) = s.hit(x, y)
+                    && let Some(route) = &mut s.route
+                    && !route.contains(&(id as u8))
+                {
+                    route.push(id as u8);
                 }
                 if let Some((from, _)) = s.move_row {
                     s.move_row = Some((
@@ -2605,7 +2779,8 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             });
             if msg == WM_LBUTTONDOWN
                 && APP.with_borrow(|s| {
-                    s.scrub
+                    s.tracing
+                        || s.scrub
                         || s.picker.as_ref().is_some_and(|a| a.drag.is_some())
                         || s.sliding.is_some()
                         || s.move_row.is_some()
@@ -2634,6 +2809,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 if let Some(a) = &mut s.picker {
                     a.drag = None;
                 }
+                s.tracing = false;
                 s.scrub = false;
                 s.tracking = false;
                 s.level = None;
@@ -2647,6 +2823,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             if let Some(a) = &mut s.picker {
                 a.drag = None;
             }
+            s.tracing = false;
             s.scrub = false;
             s.tracking = false;
             s.level = None;
@@ -2790,6 +2967,41 @@ pub fn run() {
     }
 }
 
+// Keep the previous file intact if writing or flushing the new data fails.
+fn save_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::{fs, io::Write};
+    let temp = path.with_file_name(format!(
+        ".apex-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    ));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temp)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let result = result.and_then(|_| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+#[test]
+fn replace_existing_design() {
+    let dir = std::env::temp_dir().join(format!("apex-save-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("design");
+    save_atomic(&path, b"previous").unwrap();
+    save_atomic(&path, b"new").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
 unsafe fn file_dialog(h: HWND, save: bool) {
     use std::os::windows::ffi::OsStringExt;
     let mut path = [0u16; 1024];
@@ -2854,7 +3066,11 @@ unsafe fn file_dialog(h: HWND, save: bool) {
             } else {
                 s.studio.encode(&s.pixels)
             };
-            match std::fs::write(path, bytes) {
+            if bytes.len() as u64 > studio::FILE_LIMIT {
+                s.status = "Design exceeds 8 MiB. Reduce the layer count before saving.".into();
+                return;
+            }
+            match save_atomic(std::path::Path::new(&path), &bytes) {
                 Ok(()) if keys => {
                     s.saved_keys = s.keys.draft.clone();
                     "Actuation draft saved locally.".into()
@@ -2888,6 +3104,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                     Some((c, p)) => {
                         s.events = scene::Events::default();
                         s.panel = 0;
+                        s.route = None;
                         s.tracks = false;
                         s.group = 0;
                         s.effect_picker = false;
@@ -3395,7 +3612,35 @@ mod tests {
                 assert!(
                     APP.with_borrow(|s| !s.glow && s.tilt == 40 && before == s.frame(&s.studio))
                 );
-                APP.with_borrow_mut(|s| s.action(h, Action::React(3)));
+                APP.with_borrow_mut(|s| {
+                    s.action(h, Action::EditTracks(0));
+                });
+                click(920, 695);
+                // Later viewport passes reopen the same route. Remove its keys first.
+                if APP.with_borrow(|s| s.route.as_ref().is_some_and(|v| !v.is_empty())) {
+                    assert!(APP.with_borrow(|s| s.route.as_deref() == Some(&[4, 22, 7][..])));
+                    click(176, 305);
+                    click(217, 305);
+                    click(258, 305);
+                    assert!(APP.with_borrow(|s| s.route.as_ref().unwrap().is_empty()));
+                }
+                click(176, 305);
+                click(217, 305);
+                click(258, 305);
+                assert!(APP.with_borrow(|s| s.route.as_deref() == Some(&[4, 22, 7][..])));
+                click(920, 745);
+                assert!(APP.with_borrow(|s| s.route.is_none() && s.track_data().unwrap().2.path));
+                click(430, 654);
+                for digit in b"180" {
+                    SendMessageW(h, WM_CHAR, *digit as usize, 0);
+                }
+                SendMessageW(h, WM_KEYDOWN, 13, 0);
+                assert_eq!(APP.with_borrow(|s| s.track_data().unwrap().2.offset), 32768);
+                click(966, 460);
+                APP.with_borrow_mut(|s| {
+                    s.action(h, Action::Mode(0));
+                    s.action(h, Action::React(3));
+                });
                 assert!(APP.with_borrow(|s| s.studio.slot(0).kind == 3));
                 SendMessageW(h, WM_KEYDOWN, 65, 30 << 16);
                 SendMessageW(h, WM_KEYDOWN, 65, (30 << 16) | (1 << 30));
@@ -3517,6 +3762,7 @@ fn sample_track(s: &mut App) {
     s.library = scene::Library::parse(&data).unwrap().into();
     s.studio.slot_mut(0).base = 9;
     s.studio.slot_mut(0).library = s.library.id;
+    s.studio.layer_mut(0).detach(&s.library);
 }
 #[test]
 fn mixer_selection_history_and_picker() {
@@ -3593,11 +3839,12 @@ fn preview_and_edit_are_local() {
         assert_eq!(s.track_data().unwrap().2.stops[1].0, 160);
         s.undo();
         assert_eq!(s.track_data().unwrap().2.stops[1].0, 128);
-        s.adjust(5, 0xab1234);
-        s.adjust(8, 0);
+        s.adjust(Op::Colour, 0xab1234);
+        s.adjust(Op::Insert, 0);
         let edit = s.track_data().unwrap().2;
-        assert_eq!(edit.len, 4);
-        assert_eq!(edit.stops[1].1, 0xab1234);
+        assert_eq!(edit.stops.len(), 4);
+        assert_eq!(edit.stops[0].1, 0xab1234);
+        assert_eq!(edit.stops[1].1, studio::mix(0xab1234, 0xff545d, 0.5));
         let (loaded, _) = studio::Studio::decode(&s.studio.encode(&[0; 640])).unwrap();
         assert_eq!(loaded, s.studio);
         assert!(loaded.slot(0).compatible(&s.library));
@@ -3666,11 +3913,24 @@ fn render_review() {
                     s.gallery = None;
                     s.panel = 0;
                     s.hover = None;
-                    sample_track(s);
+                    s.studio=studio::Studio::default();
+                    s.studio.layer_mut(0).paint.fill(0x10143b);
+                    s.studio.slot_mut(0).base=scene::LOCAL;
+                    let mut composition=scene::Composition::default();
+                    composition.name="Nightfall".into();
+                    composition.parts.push(scene::Part::new(1));
+                    composition.parts[1].period=7200;
+                    composition.parts.push(scene::Part::new(2));
+                    s.studio.layer_mut(0).local[0]=Some(composition.into());
+                    s.selected.fill(true);
                     s.tracks = true;
                     s.node = 1;
+                    std::fs::write("target/Nightfall.apexdesign",s.studio.encode(&[0;640])).unwrap();
+                    if std::env::var_os("APEX_PATH").is_some(){s.route=Some(vec![26,8,21,23,28,24,12,14,16,17,5,25,6,7,9,10,11,13]);}
+                    if std::env::var_os("APEX_MASK").is_some(){s.group=1;}
                 }
                 if i == 15 {
+                    s.route=None;s.group=0;s.studio.layer_mut(0).local[0]=None;
                     s.tracks = false;
                     s.panel = 1;
                     s.reaction_target = true;

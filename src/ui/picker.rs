@@ -156,7 +156,7 @@ impl App {
             self.brush.stops[self.stop]
         } else if self.tracks {
             self.track_data()
-                .map_or(0, |(_, _, e)| e.stops[self.node.min(e.len as usize - 1)].1)
+                .map_or(0, |(_, _, e)| e.stops[self.node.min(e.stops.len() - 1)].1)
         } else if self.panel == 3 {
             a.stops[self.gradient_stop]
         } else if self.reaction_target && self.panel == 1 {
@@ -177,16 +177,9 @@ impl App {
             brush.stops[self.stop] = c;
             brush.apply(copy.layer_mut(self.slot), &self.selected);
         } else if self.tracks {
-            if let Some((_, _, mut edit)) = self.track_data() {
-                edit.stops[self.node.min(edit.len as usize - 1)].1 = c;
-                if let Some(i) = a
-                    .edits
-                    .iter()
-                    .position(|e| e.recipe == edit.recipe && e.group == edit.group)
-                    .or_else(|| a.edits.iter().position(|e| e.recipe == 0))
-                {
-                    a.edits[i] = edit;
-                }
+            if let Some(part) = self.edit_part(copy) {
+                let j = self.node.min(part.stops.len() - 1);
+                part.stops[j].1 = c;
             }
         } else if self.panel == 3 {
             a.stops[self.gradient_stop] = c;
@@ -218,7 +211,7 @@ impl App {
                 let action = if !self.effect_picker {
                     Action::Color(c)
                 } else if self.tracks {
-                    Action::Adjust(5, c as i32)
+                    Action::Adjust(Op::Colour, c as i32)
                 } else {
                     Action::Tint(c)
                 };

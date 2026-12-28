@@ -32,7 +32,7 @@ impl App {
             return l.name.clone();
         }
         if l.scene.base > 0 {
-            return self.recipe_name(l.scene.base);
+            return self.source_name(i, false);
         }
         if i == 0 {
             "Base".into()
@@ -53,6 +53,7 @@ impl App {
             .min(pos)
             .max((pos + 1).saturating_sub(ROWS))
             .min(n.saturating_sub(ROWS));
+        self.route = None;
         self.tracks = false;
         self.reaction_target = false;
         self.group = 0;
@@ -221,7 +222,13 @@ impl App {
             }
             let mut a = l.scene;
             a.composite = 0;
-            a.render(&self.library, &self.events, self.time(), &mut sample);
+            a.render_parts(
+                &self.library,
+                &self.events,
+                self.time(),
+                &mut sample,
+                &l.local,
+            );
             let mask = self.layer_keys(j);
             let mut ids = keys.iter().filter(|k| mask[k.id]).collect::<Vec<_>>();
             ids.sort_by_key(|k| k.x);
@@ -240,7 +247,15 @@ impl App {
             }
             let name = self.layer_name(j);
             let motion = ["Steady", "Breathe", "Across", "Down", "Ripple"][l.effect as usize];
-            let sub = if count == 0 {
+            let sub = if let Some(c) = &l.local[0]
+                && l.scene.base == scene::LOCAL
+            {
+                format!(
+                    "{count} keys   ·   {} {}",
+                    c.parts.len(),
+                    if c.parts.len() == 1 { "part" } else { "parts" }
+                )
+            } else if count == 0 {
                 "Empty".into()
             } else {
                 format!(
