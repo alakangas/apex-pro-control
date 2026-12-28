@@ -275,11 +275,16 @@ impl Board {
                 id + if edge < 1.6 { 210 } else { 160 } + (soft + rim).min(45.) as u16
             });
         }
+        let mut lut = vec![0; 65536];
+        lut[0] = BG;
+        for (i, pixel) in lut.iter_mut().enumerate().take(96).skip(1) {
+            *pixel = (i as u32 * 0x010101) + 0x00020a;
+        }
         Self {
             angle,
             caps,
             map,
-            lut: vec![0; 65536],
+            lut,
             rgb: vec![0; N],
             deck,
         }
@@ -313,10 +318,6 @@ impl Board {
         pixels: &[u8; 640],
         full: bool,
     ) {
-        self.lut[0] = BG;
-        for i in 1..96 {
-            self.lut[i] = (i as u32 * 0x010101) + 0x00020a;
-        }
         for k in &self.caps {
             let c = frame[k.id];
             let hot = hover == Some(Action::Key(k.id));
