@@ -36,6 +36,8 @@ enum Action {
     SetKeys,
     UnsetKeys,
     KeyUndo,
+    ImportBase,
+    Preview(bool),
     Key(usize),
     Group(usize),
     Color(u32),
@@ -52,6 +54,7 @@ enum Action {
 }
 type Area = (i32, i32, i32, i32);
 struct App {
+    base: Option<(preview::Snapshot, Vec<u8>)>,
     keys: actuation::Editor,
     tracking: bool,
     tab: usize,
@@ -70,7 +73,7 @@ struct App {
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
-        keys:actuation::Editor::new(),tracking:false,
+        keys:actuation::Editor::new(),tracking:false,base:None,
         tab: 0,
         colors: [0x60baff; 256],
         selected: [true; 256],
@@ -452,6 +455,7 @@ impl App {
             let (x, y, w, h) = a;
             let selected = self.keys.contains(k.id);
             let value = self.keys.draft.tenths(k.id);
+            let cached = self.base.as_ref().and_then(|(base, _)| base.value(k.id));
             p.fill(
                 a,
                 if selected {
@@ -471,6 +475,7 @@ impl App {
                 true,
             );
             let lower = value
+                .or(cached)
                 .map(|v| format!("{}.{}", v / 10, v % 10))
                 .unwrap_or_else(|| "–".into());
             p.label(
@@ -522,7 +527,39 @@ impl App {
             Action::UnsetKeys,
             false,
         );
-        p.label((36,523,1008,45),&format!("Local draft    /    {} edited    /    A dash leaves the key unchanged. No settings have been sent.",self.keys.draft.edits().count()),16,DIM,false);
+        let count = self.keys.draft.edits().count();
+        self.button(
+            p,
+            (36, 527, 164, 37),
+            "Load GG snapshot",
+            Action::ImportBase,
+            false,
+        );
+        if let Some((b, _)) = &self.base {
+            p.label(
+                (213, 527, 390, 37),
+                &format!("Config {}  /  {} edits  /  Grey = cached", b.slot, count),
+                15,
+                DIM,
+                false,
+            );
+            self.button(
+                p,
+                (608, 527, 209, 37),
+                "Reapply GG snapshot",
+                Action::Preview(true),
+                false,
+            );
+            self.button(
+                p,
+                (829, 527, 215, 37),
+                "Temporary preview",
+                Action::Preview(false),
+                true,
+            );
+        } else {
+            p.label((214,527,826,37),&format!("{count} local edits   /   For experimental preview, load an .apexbase file exported from GG."),16,DIM,false);
+        }
     }
     fn draw(&mut self, x: i32, y: i32, start: bool) {
         if self.tab != 1 || !inside((92, 188, 896, 280), x, y) {
@@ -589,7 +626,11 @@ impl App {
                 self.status =
                     "Verified two matching reads per slot. Active slot is unknown.".into();
             }
-            Ok(Ok(device::Reply::Message(s))) | Ok(Err(s)) => self.status = s,
+            Ok(Ok(device::Reply::Message(s))) => self.status = s,
+            Ok(Err(e)) => {
+                self.base = None;
+                self.status = e
+            }
             Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 24 => return,
             _ => {
                 self.status = "USB did not respond. Check the keyboard and restart the app.".into();
@@ -622,6 +663,14 @@ impl App {
             Action::Track => (),
             Action::SetKeys => self.keys.assign(self.keys.target),
             Action::UnsetKeys => self.keys.assign(0),
+            Action::ImportBase => unsafe {
+                if self.job.is_none() {
+                    PostMessageW(h, WM_APP + 3, 0, 0);
+                }
+            },
+            Action::Preview(restore) => unsafe {
+                PostMessageW(h, WM_APP + 4, restore as usize, 0);
+            },
             Action::KeyUndo => self.keys.undo(),
             Action::Key(id) => {
                 if unsafe { GetKeyState(17) } < 0 {
@@ -724,6 +773,14 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_TIMER => APP.with_borrow_mut(|s| s.poll(h)),
         n if n == WM_APP + 1 => file_dialog(h, wp != 0),
         n if n == WM_APP + 2 => bitmap_dialog(h),
+        n if n == WM_APP + 3 => import_base(h),
+        n if n == WM_APP + 4 => confirm_preview(h, wp != 0),
+        WM_DEVICECHANGE => APP.with_borrow_mut(|s| {
+            if s.base.take().is_some() {
+                s.status =
+                    "Device change detected. Reload the snapshot and check the active slot.".into();
+            }
+        }),
         WM_APP => {
             let mut colors = APP.with_borrow(|s| s.custom);
             let mut cc = CHOOSECOLORW {
@@ -1029,9 +1086,144 @@ unsafe fn bitmap_dialog(h: HWND) {
         s.status = "Bitmap resized to 128 × 40. Preview only.".into()
     });
 }
+
+// The modal prompts are outside the RefCell borrow: Windows may reenter the window proc.
+unsafe fn import_base(h: HWND) {
+    use std::io::Read;
+    use std::os::windows::ffi::OsStringExt;
+    let mut path = [0u16; 1024];
+    let filter = wide("GG primary threshold snapshot\0*.apexbase\0");
+    let mut of = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: h,
+        lpstrFile: path.as_mut_ptr(),
+        nMaxFile: path.len() as u32,
+        lpstrFilter: filter.as_ptr(),
+        Flags: OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
+        ..Default::default()
+    };
+    if GetOpenFileNameW(&mut of) == 0 {
+        return;
+    }
+    let path = std::ffi::OsString::from_wide(
+        &path[..path.iter().position(|v| *v == 0).unwrap_or(path.len())],
+    );
+    let mut bytes = Vec::new();
+    let snap = std::fs::File::open(path)
+        .and_then(|f| f.take(2048).read_to_end(&mut bytes))
+        .ok()
+        .and_then(|_| preview::Snapshot::parse(&bytes));
+    APP.with_borrow_mut(|s| {
+        s.base = None;
+        s.status = match snap {
+            Some(b) => match device::identity() {
+                Ok(id) => {
+                    s.base = Some((b, id));
+                    "GG snapshot loaded. Values in grey are cached, not read from the keyboard."
+                        .into()
+                }
+                Err(e) => e,
+            },
+            None => "Incomplete or unsupported GG snapshot. No preview available.".into(),
+        };
+    });
+}
+
+fn pending_preview(s: &mut App, reapply: bool) -> Option<(String, Vec<u8>, preview::Map)> {
+    if s.job.is_some() {
+        return None;
+    }
+    let (b, id) = s.base.as_ref()?;
+    let map = match b.prepare(if reapply { None } else { Some(&s.keys.draft) }) {
+        Ok(m) => m,
+        Err(e) => {
+            s.status = e;
+            return None;
+        }
+    };
+    let mut groups = std::collections::BTreeMap::new();
+    let keyboard = layout();
+    for (usage, t) in map.records() {
+        let label = match usage {
+            224..=231 => format!("{usage:02X}"),
+            _ => keyboard
+                .iter()
+                .find(|k| k.id == usage as usize)
+                .map(|k| k.label.to_owned())
+                .unwrap_or_else(|| format!("{usage:02X}")),
+        };
+        groups
+            .entry(t.tenths()?)
+            .or_insert_with(Vec::new)
+            .push(label);
+    }
+    let mut msg = format!(
+        "Confirm Config {} is active on the OLED.\nGG export {}\n\nThis sends ALL 68 logical entries temporarily. The current slot and live values cannot be read. The snapshot may be stale.\n\n",
+        b.slot, b.exported
+    );
+    for (value, keys) in groups {
+        msg.push_str(&format!(
+            "{}.{} mm    {}\n",
+            value / 10,
+            value % 10,
+            keys.join(" ")
+        ));
+    }
+    let v = b.value(227)?;
+    msg.push_str(&format!("\nLeft Win (E3) uses the file value {}.{} mm. 31 and 87–8B are regional positions. E0–E7 are modifiers.\n\n",v/10,v%10));
+    msg.push_str(if reapply{"Reapply this full GG snapshot? This cannot verify physical restoration."}else{"Send these temporary settings? Reapply the same snapshot before switching slots. No onboard save."});
+    Some((msg, id.clone(), map))
+}
+unsafe fn confirm_preview(h: HWND, reapply: bool) {
+    let action = APP.with_borrow_mut(|s| pending_preview(s, reapply));
+    let Some((msg, id, map)) = action else { return };
+    if MessageBoxW(
+        h,
+        wide(&msg).as_ptr(),
+        w!("Experimental actuation preview"),
+        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+    ) != IDYES
+    {
+        return;
+    }
+    APP.with_borrow_mut(|s| {
+        if s.base.as_ref().is_some_and(|(_, path)| *path == id) {
+            s.submit(
+                h,
+                Request::Preview {
+                    expected_path: id,
+                    map: Box::new(map),
+                },
+            );
+        }
+    });
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_requires_base_and_never_uses_unrelated_drafts() {
+        APP.with_borrow_mut(|s| {
+            s.keys.assign(21);
+            assert!(pending_preview(s, false).is_none());
+            let mut file =
+                String::from("APC1610-GG-PRIMARY-v1\n1038:1610,4.16.8,1,2026-01-02T03:04:05Z\n");
+            for id in preview::usages() {
+                file.push_str(&format!("{id},50,46\n"))
+            }
+            let b = preview::Snapshot::parse(file.as_bytes()).unwrap();
+            s.base = Some((b, vec![42]));
+            let (msg, id, edit) = pending_preview(s, false).unwrap();
+            assert!(msg.contains("Config 1") && msg.contains("1.8 mm") && msg.contains("2.1 mm"));
+            assert_eq!(id, [42]);
+            let (_, _, original) = pending_preview(s, true).unwrap();
+            assert_eq!(&edit.frame()[6..], &original.frame()[6..]);
+            assert_eq!(&original.frame()[4..6], &[50, 46]);
+            s.keys.select(227, false);
+            s.keys.assign(22);
+            assert!(pending_preview(s, false).is_none());
+        });
+    }
     #[test]
     fn controls_clear_the_keyboard() {
         unsafe {

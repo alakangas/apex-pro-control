@@ -4,10 +4,31 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
 pub enum Request {
     Detect,
+    Preview {
+        map: Box<preview::Map>,
+        expected_path: Vec<u8>,
+    },
     Slots,
     Firmware,
     Feature(Box<[u8; 643]>),
     Restore,
+}
+pub fn identity() -> Result<Vec<u8>, String> {
+    let api = HidApi::new().map_err(|e| e.to_string())?;
+    let mut list = api.device_list().filter(|d| {
+        matches_board(
+            d.vendor_id(),
+            d.product_id(),
+            d.usage_page(),
+            d.usage(),
+            &d.path().to_string_lossy(),
+        )
+    });
+    let device = list.next().ok_or("Connect the original Apex Pro first.")?;
+    if list.next().is_some() {
+        return Err("Only one keyboard is supported.".into());
+    }
+    Ok(device.path().to_bytes().to_vec())
 }
 fn conflicts() -> Result<(), String> {
     // SAFETY: ToolHelp writes into a correctly sized local entry. Always close the snapshot.
@@ -93,7 +114,7 @@ pub fn run(action: Request) -> Result<Reply, String> {
         .map_err(|_| "Cannot open the keyboard. Close other controllers and refresh.")?;
     match action {
         Request::Detect => unreachable!(),
-        Request::Firmware | Request::Slots => {
+        Request::Firmware | Request::Slots | Request::Preview { .. } => {
             let read = |led| -> Result<String, String> {
                 if device
                     .write(&firmware_query(led))
@@ -112,6 +133,18 @@ pub fn run(action: Request) -> Result<Reply, String> {
             };
             let kbd = read(false)?;
             let leds = read(true)?;
+            if let Request::Preview { map, expected_path } = action {
+                if kbd != "4.16.8" || leds != "4.16.8" || expected_path != info.path().to_bytes() {
+                    return Err("Keyboard or firmware changed. Reload the GG snapshot.".into());
+                }
+                conflicts()?;
+                device
+                    .send_feature_report(&map.frame())
+                    .map_err(|_| "Preview result unknown. Check the keyboard in GG.")?;
+                return Ok(Reply::Message(
+                    "Temporary command sent. Switch behaviour unverified. No profile saved.".into(),
+                ));
+            }
             if matches!(action, Request::Slots) {
                 if kbd != "4.16.8" || leds != "4.16.8" {
                     return Err("Profile reading requires keyboard and LED firmware 4.16.8.".into());
@@ -238,4 +271,35 @@ fn physical_slot_reads() {
         Reply::Slots(data) => assert_eq!(data.len(), 5),
         _ => panic!("Missing slots"),
     }
+}
+/// Manual test only. Use a confirmed, fresh snapshot while GG is closed.
+/// The test explicitly reapplies the same source, including hidden positions.
+#[test]
+#[ignore = "Changes A temporarily. Requires a confirmed OLED slot and private snapshot"]
+fn physical_primary_preview() {
+    let file = std::env::var_os("APEX_CONFIRMED_SNAPSHOT").expect("Missing confirmed file");
+    let snapshot = preview::Snapshot::parse(&std::fs::read(file).unwrap()).unwrap();
+    let slot = std::env::var("APEX_CONFIRMED_SLOT").expect("Check the OLED first");
+    assert_eq!(slot, snapshot.slot.to_string());
+    let mut editor = actuation::Editor::new();
+    editor.select(4, false);
+    let original = snapshot.value(4).unwrap();
+    let new = if original > 1 { original - 1 } else { 2 };
+    editor.assign(new);
+    let map = snapshot.prepare(Some(&editor.draft)).unwrap();
+    let baseline = snapshot.prepare(None).unwrap();
+    assert_eq!(map.frame()[6..], baseline.frame()[6..]);
+    let path = identity().unwrap();
+    let send = |data| {
+        run(Request::Preview {
+            expected_path: path.clone(),
+            map: Box::new(data),
+        })
+    };
+    let result = send(map);
+    if result.is_ok() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        send(baseline).expect("Reapply failed. Check the original profile in GG.");
+    }
+    result.expect("Temporary transfer failed. Check original profile in GG.");
 }

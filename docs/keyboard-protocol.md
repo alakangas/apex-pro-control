@@ -46,3 +46,22 @@ The editor models 62 Nordic switch positions. GG's settings data includes 68 log
 The [ten legacy migration pairs](legacy-actuation.csv) are a separate exact mapping from GG 126 for this model. Legacy (high 49, low 46) maps to (50, 46), labelled 1.8 mm. Legacy (63, 58) maps to (64, 59), labelled 2.1 mm. The columns use decimal high then low throughout. Only apply the migration to fields positively identified as legacy thresholds. Preserve unknown pairs unchanged.
 
 Do not interpolate this table. It reflects displayed settings rather than a measurement of physical switch travel. Verification must compare every logical threshold after a read, including Left GUI (E3), independently of the visible selection. A previous single-key edit through GG also changed that logical entry after reopening. Both profile families changed when the official editor saved. Never reuse read commands as writes or assume hidden fields can be regenerated from UI values.
+
+## Temporary primary actuation
+
+Offline reconstruction reproduced three GG preview frames byte for byte. The [temporary preview test](actuation.md) exercised the sender and reapply path with one device. The temporary command and the persistent profile writer are distinct operations. No physical acknowledgement for a preview is known.
+
+| Windows offsets | Bytes |
+|---|---|
+| 0–2 | Report ID 00, feature command 31, count 47 hex (71 decimal) |
+| 3–206 | 68 consecutive triples of logical usage, high byte and low byte |
+| 207–215 | Three zero triples |
+| 216–642 | Zero padding |
+
+Logical usage order is 04–28, 2A–39, 64, 87–8B, E0–E7, F0, inclusive in hex. Six positions are outside the Nordic editor. Preserve all of them. A preview transmits a full map even when only one key is edited. The app builds the frame from an immutable, explicitly selected GG snapshot and checks the firmware and USB path before sending. A file cannot contain arbitrary device commands.
+
+## Persistent profile writes
+
+The observed GG save path delegates model-specific work to a device callback and updates the application's slot association. The separate investigation reproduced the stored 13 KiB extent of family 02 from official saves on a spare slot. It observed **40 blocks of 1,024 bytes** staged for family 02, with zeros beyond the observed read extent, and **12 blocks of 1,024 bytes** for family 03. This does not establish a partition boundary, erase rule or final commit command. The device-specific encoder, preservation of unknown fields, integrity checks and rollback remain unresolved.
+
+In one official rollback attempt the exceptional Left GUI pair was already present in the outbound profile. A successful transfer cannot establish that the generated content is correct. Keep individual profile reads separate from write authorization. No persistent writer is included.
