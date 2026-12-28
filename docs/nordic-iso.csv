@@ -3,11 +3,11 @@ usage_hex,label,row,x_quarter_pitch,width_quarter_pitch,height_rows,actuation_ed
 0x3A,F1,0,8,4,1,false
 0x3B,F2,0,12,4,1,false
 0x3C,F3,0,16,4,1,false
-0x3D,F4,0,20,6,1,false
+0x3D,F4,0,20,4,1,false
 0x3E,F5,0,26,4,1,false
 0x3F,F6,0,30,4,1,false
 0x40,F7,0,34,4,1,false
-0x41,F8,0,38,6,1,false
+0x41,F8,0,38,4,1,false
 0x42,F9,0,44,4,1,false
 0x43,F10,0,48,4,1,false
 0x44,F11,0,52,4,1,false

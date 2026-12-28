@@ -5,3 +5,9 @@ The display encoders use the first-generation frame descriptions in [PeriHub's p
 [SteelSeries OLED menu](https://support.steelseries.com/hc/en-us/articles/360030177951-Apex-Pro-Apex-Pro-TKL-Features-User-Manual) · [Rapid Trigger](https://support.steelseries.com/hc/en-us/articles/18742108024717-How-to-activate-Rapid-Trigger) · [Rapid Tap](https://steelseries.com/en-th/blog/how-to-use-rapid-tap-a-new-steelseries-keyboard-feature-1164)
 
 No vendor binaries, configuration databases or recorded USB traffic are distributed.
+
+## Desktop editor references
+
+* [Corsair iCUE keyboard setup](https://help.corsair.com/hc/en-us/articles/360058862252-How-to-Set-up-Corsair-gaming-keyboards-in-iCUE-4-and-newer) informed layer visibility and individual key selection.
+* [SignalRGB layouts](https://docs.signalrgb.com/gettingstarted/layouts/) informed spatial interpolation across a physical layout.
+* [Wootility per-key actuation](https://help.wooting.io/article/97-how-to-adjust-your-actuation-point) informed the relationship between the selection and actuation controls.

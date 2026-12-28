@@ -4,6 +4,7 @@ use windows_sys::Win32::{Foundation::*, System::Diagnostics::ToolHelp::*};
 
 pub enum Request {
     Detect,
+    Playback(std::sync::mpsc::Receiver<Colors>),
     Preview {
         reapply: bool,
         map: Box<preview::Map>,
@@ -182,6 +183,31 @@ pub fn run(action: Request) -> Result<Reply, String> {
                 kbd, leds
             )));
         }
+        Request::Playback(frames) => {
+            use std::time::{Duration, Instant};
+            let mut last_check = Instant::now();
+            let mut sent = false;
+            let playback = (|| -> Result<(), String> {
+                while let Ok(colors) = frames.recv_timeout(Duration::from_secs(2)) {
+                    if last_check.elapsed() >= Duration::from_millis(500) {
+                        conflicts()?;
+                        last_check = Instant::now();
+                    }
+                    sent = true;
+                    device
+                        .send_feature_report(&rgb(&colors))
+                        .map_err(|_| "Playback transfer failed.")?;
+                }
+                Ok(())
+            })();
+            if sent && device.write(&restore()).ok() != Some(65) {
+                return Err("Playback stopped. Reconnect USB to restore onboard lighting.".into());
+            }
+            playback?;
+            return Ok(Reply::Message(
+                "Playback ended. Check onboard lighting.".into(),
+            ));
+        }
         Request::Feature(bytes) => device
             .send_feature_report(&bytes[..])
             .map_err(|_| "Display transfer failed. Check USB and refresh.")?,
@@ -344,3 +370,21 @@ fn physical_link_reads() {
 }
 
 pub const TRANSFER_UNCERTAIN: &str = "Preview result unknown. Check the keyboard in GG.";
+
+#[test]
+#[ignore = "Brief low brightness motion playback on one physical keyboard. Exit GG first."]
+fn physical_motion() {
+    use std::{sync::mpsc, time::Duration};
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || run(Request::Playback(rx)));
+    let mut scene = studio::INITIAL;
+    scene.effect[0] = 2;
+    scene.period[0] = 2;
+    scene.brightness = 22;
+    for n in 0..40 {
+        tx.send(scene.at(n * 50)).expect("Playback ended early");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(tx);
+    worker.join().unwrap().expect("Failed to release playback");
+}

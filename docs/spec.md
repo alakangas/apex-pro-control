@@ -23,3 +23,14 @@ Persistent operations require a fresh read, private backup, user intent, precond
 ## Quality gates
 
 Target under 5 MiB release executable and 20 MiB working set at idle, zero processes after exit. Measure on Windows. Test offline, unsupported devices, Nordic key positions, keyboard navigation, high DPI and reconnect. Use synthetic fixtures in CI. Document hardware and firmware coverage per operation. Public builds must disclose limitations and never bundle vendor files.
+
+## Desktop editor milestone
+
+* Keep the standalone Win32 application. Support resize, maximize, DPI changes, keyboard shortcuts, undo and redo. Use the same coordinates for drawing and hit testing.
+* Lighting uses three independent paint layers with visibility and opacity. Fill selected regions with solid, linear, radial or spectrum colours using physical key centres. Provide brightness, sampling, drag selection, inversion and direct colour controls. Save editable layers with the OLED image. Import version 1 designs as the base layer. Only Apply lighting sends the composite frame.
+* Test keys in the focused Actuation tab using press/release events. Show simultaneous holds and distinguish staged and cached distances from physical measurements. No hooks, input history, background listeners or synthetic depth. Clear on focus loss. Add continuous travel only with a verified device stream and calibration.
+* Follow-up milestones cover richer effects and reusable palettes, keyboard-only navigation and accessibility, verified analog telemetry, and separate firmware-backed features. Preserve explicit opt-in for anything requiring an ongoing session.
+
+### Motion and playback
+
+Separate local painting from playback. Each layer has its own effect, period and direction. Provide clock-based preview, pause, step and an explicit temporary USB session using the same renderer. No startup streaming, keyboard interception or background service. During playback, keep only one waiting frame, check for controller conflicts, stop on tab change, and attempt return to onboard lighting before closing. A normal Apply sends one frame. Save layer parameters with the design. Keep press testing foreground-only and separate from any synthetic animation.

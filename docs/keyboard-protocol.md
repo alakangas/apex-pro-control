@@ -115,3 +115,7 @@ Offsets below exclude USB framing. Evidence comes from repeated reads on one boa
 | 3110–33FF | Trailing fill changed from 00 to FF during recovery |
 
 Across four independent copies after recovery, both families agreed in every slot. The recovered spare slot differed from the initial image by 150 bytes in family 02 and 1,325 in family 03. All GG configuration fields matched their original values. The effective Left GUI value changed without any change to the candidate array between the mismatched and recovered states. This is why the app does not infer a live baseline by reading those arrays or assuming the same order as command 31.
+
+## Temporary motion test
+
+A wired 1038:1610 on firmware 4.16.8 accepted 40 direct lighting frames spaced approximately 50 ms apart at 22% software brightness, followed by the return-to-firmware report. All five stored profile fingerprints matched before and after the two-second session, with both images read twice per slot at each checkpoint. This tests transfer and release, without a visual match or a long-duration streaming guarantee. The optional physical_motion test requires competing controllers to be closed. The software renderer uses the same layer settings for preview and USB. Controller conflicts are checked at startup and periodically during streaming.

@@ -17,12 +17,12 @@ use windows_sys::{
     w,
 };
 const W: i32 = 1080;
-const H: i32 = 640;
-const BG: u32 = 0x10141b;
-const PANEL: u32 = 0x1b222d;
+const H: i32 = 740;
+const BG: u32 = 0x0d0e12;
+const PANEL: u32 = 0x191b22;
 const INK: u32 = 0xeef3f9;
-const DIM: u32 = 0xa3b1c6;
-const MINT: u32 = 0x64edc1;
+const DIM: u32 = 0xa2a6b6;
+const MINT: u32 = 0xb6a1ff;
 const PALETTE: [u32; 10] = [
     0xff646e, 0xff9958, 0xffda73, 0x93ea74, MINT, 0x61cbff, 0x6786ff, 0xbd92ff, 0xff83c7, 0xffffff,
 ];
@@ -43,6 +43,27 @@ enum Action {
     Key(usize),
     Group(usize),
     Color(u32),
+    Layer(usize),
+    Visibility(usize),
+    Mode(usize),
+    Preset(usize),
+    Stop(usize),
+    Direction(usize),
+    Level(usize),
+    Erase,
+    Fill,
+    Undo,
+    Redo,
+    Test,
+    Motion,
+    Effect(u8),
+    Period(i8),
+    Reverse,
+    Play,
+    StepTime,
+    Restart,
+    Stream,
+    Same,
     Custom,
     File(bool),
     Apply,
@@ -62,7 +83,24 @@ struct App {
     sending_preview: bool,
     tracking: bool,
     tab: usize,
-    colors: Colors,
+    motion: bool,
+    playing: Option<Instant>,
+    elapsed: u64,
+    stream: Option<mpsc::SyncSender<Colors>>,
+    stopping: bool,
+    saved: studio::Studio,
+    saved_pixels: [u8; 640],
+    saved_keys: actuation::Draft,
+    studio: studio::Studio,
+    brush: studio::Brush,
+    stop: usize,
+    layer: usize,
+    level: Option<usize>,
+    drag: Option<(i32, i32, [bool; 256], bool)>,
+    hover: Option<Action>,
+    testing: bool,
+    held: [bool; 256],
+    redo: Vec<(studio::Studio, [u8; 640])>,
     selected: [bool; 256],
     pixels: [u8; 640],
     slots: Vec<profiles::Summary>,
@@ -73,14 +111,15 @@ struct App {
     job: Option<(Instant, Receiver<Result<device::Reply, String>>)>,
     drawing: Option<bool>,
     point: (i32, i32),
-    undo: Vec<(Colors, [u8; 640])>,
+    undo: Vec<(studio::Studio, [u8; 640])>,
     custom: [u32; 16],
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
-        colors: [0x60baff; 256],
+        motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
         slots:Vec::new(),links:Vec::new(),
@@ -140,22 +179,38 @@ impl Paint {
         }
     }
     fn label(&self, a: Area, s: &str, size: i32, c: u32, center: bool) {
+        self.text(a, s, size, c, center, false);
+    }
+    fn icon(&self, a: Area, s: &str, size: i32, c: u32) {
+        self.text(a, s, size, c, true, true)
+    }
+    fn text(&self, a: Area, s: &str, size: i32, c: u32, center: bool, icon: bool) {
         unsafe {
             let font = CreateFontW(
                 -self.n(size),
                 0,
                 0,
                 0,
-                if size >= 20 || center { 600 } else { 400 },
+                if icon {
+                    400
+                } else if size >= 20 || (center && size <= 14) {
+                    600
+                } else {
+                    400
+                },
                 0,
                 0,
                 0,
                 1,
                 0,
                 0,
-                5,
+                4,
                 0,
-                w!("Segoe UI"),
+                if icon {
+                    w!("Segoe Fluent Icons")
+                } else {
+                    w!("Segoe UI")
+                },
             );
             let old = SelectObject(self.dc, font);
             SetTextColor(self.dc, bgr(c));
@@ -179,67 +234,194 @@ impl Paint {
 }
 impl App {
     fn button(&mut self, p: &Paint, a: Area, title: &str, action: Action, active: bool) {
-        p.fill(a, if active { MINT } else { 0x293342 }, 12);
-        p.label(a, title, 15, if active { BG } else { INK }, true);
+        let hot = self.hover == Some(action);
+        let subtle = matches!(
+            action,
+            Action::Group(_)
+                | Action::Mode(_)
+                | Action::Effect(_)
+                | Action::Direction(_)
+                | Action::Visibility(_)
+                | Action::Tab(_)
+                | Action::Layer(_)
+                | Action::Undo
+                | Action::Redo
+        );
+        let (x, y, w, h) = a;
+        if let Action::Tab(i) = action {
+            let color = if active {
+                MINT
+            } else if hot {
+                INK
+            } else {
+                DIM
+            };
+            if active || hot {
+                p.fill(a, if active { 0x2b263d } else { PANEL }, 15)
+            }
+            p.icon(
+                (x + 9, y, 26, h),
+                ["\u{e706}", "\u{e7f4}", "\u{e9d9}", "\u{e8b7}"][i],
+                17,
+                color,
+            );
+            p.label((x + 36, y, w - 44, h), title, 15, color, true);
+            self.controls.push((a, action));
+            return;
+        }
+        let icon = match action {
+            Action::File(true) => Some("\u{e74e}"),
+            Action::File(false) => Some("\u{e8e5}"),
+            Action::Refresh => Some("\u{e72c}"),
+            Action::Undo => Some("\u{e7a7}"),
+            Action::Redo => Some("\u{e7a6}"),
+            Action::Visibility(i) => Some(if self.studio.visible[i] {
+                "\u{e7b3}"
+            } else {
+                "\u{ed1a}"
+            }),
+            _ => None,
+        };
+        if let Some(glyph) = icon {
+            if hot || matches!(action, Action::File(_)) {
+                p.fill(a, if hot { 0x343644 } else { 0x20222b }, 14)
+            }
+            if matches!(action, Action::File(_)) {
+                p.icon((x + 8, y, 27, h), glyph, 16, DIM);
+                p.label((x + 36, y, w - 41, h), title, 14, INK, true);
+            } else {
+                p.icon(a, glyph, 17, if hot { INK } else { DIM })
+            }
+            self.controls.push((a, action));
+            return;
+        }
+        let primary = active && !subtle && !matches!(action, Action::Stop(_));
+        if active || hot || !subtle {
+            p.fill(
+                a,
+                if primary {
+                    if hot { 0xcbbcff } else { MINT }
+                } else if active {
+                    0x37304f
+                } else if hot {
+                    0x343744
+                } else {
+                    0x282b35
+                },
+                10,
+            )
+        }
+        p.label(
+            a,
+            title,
+            15,
+            if primary {
+                BG
+            } else if active {
+                MINT
+            } else if subtle && !hot {
+                DIM
+            } else {
+                INK
+            },
+            true,
+        );
         self.controls.push((a, action))
+    }
+    fn welcome(&mut self) {
+        self.brush.mode = 3;
+        self.brush.preset = 1;
+        self.brush.paint(&mut self.studio.layers[0], &self.selected);
+        self.saved = self.studio;
+    }
+    fn dirty_design(&self) -> bool {
+        self.saved != self.studio || self.saved_pixels != self.pixels
     }
     fn render(&mut self, p: &Paint) {
         self.controls.clear();
         p.fill((0, 0, W, H), BG, 0);
+        p.fill((0, 0, W, 68), 0x13141a, 0);
+        p.fill((0, 67, W, 1), 0x24262f, 0);
         for i in 0..3 {
-            p.fill((36 + i * 10, 34 - i * 4, 6, 16 + i * 4), MINT, 4);
+            p.fill(
+                (36 + i * 10, 24 - i * 4, 7, 21 + i * 4),
+                [0x8872ff, MINT, 0xe3daff][i as usize],
+                6,
+            )
         }
-        p.label((80, 17, 350, 42), "Apex Pro Control", 26, INK, false);
-        p.label(
-            (600, 20, 440, 36),
-            "2019     /     FULL SIZE     /     NORDIC ISO     /     1038:1610",
-            14,
-            DIM,
-            true,
-        );
-        for (i, name) in ["Lighting", "OLED", "Actuation", "Profiles"]
+        p.label((77, 10, 165, 47), "Apex Pro", 24, INK, false);
+        for (i, title) in ["Lighting", "OLED", "Actuation", "Profiles"]
             .iter()
             .enumerate()
         {
             self.button(
                 p,
-                (36 + i as i32 * 139, 80, 129, 38),
-                name,
+                (251 + i as i32 * 134, 14, 126, 40),
+                title,
                 Action::Tab(i),
                 self.tab == i,
             )
         }
-        self.button(
-            p,
-            (623, 80, 132, 38),
-            if self.tab == 2 {
-                "Load keys"
-            } else {
-                "Load design"
-            },
-            Action::File(false),
-            false,
-        );
-        self.button(
-            p,
-            (765, 80, 132, 38),
-            if self.tab == 2 {
-                "Save keys"
-            } else {
-                "Save design"
-            },
-            Action::File(true),
-            false,
-        );
-        self.button(p, (914, 80, 130, 38), "Refresh USB", Action::Refresh, false);
+        p.label((815, 12, 175, 42), "2019    ·    Nordic ISO", 14, DIM, true);
+        self.button(p, (1002, 14, 42, 40), "Refresh", Action::Refresh, false);
+        let dirty = if self.tab == 2 {
+            self.keys.draft != self.saved_keys
+        } else {
+            self.dirty_design()
+        };
+        let title = [
+            "Lighting studio",
+            "OLED canvas",
+            "Actuation",
+            "Onboard profiles",
+        ][self.tab];
+        p.label((36, 76, 250, 42), title, 24, INK, false);
+        if self.tab != 3 {
+            if dirty {
+                p.label((282, 82, 160, 32), "Unsaved changes", 14, 0xe6bf88, false)
+            }
+            self.button(p, (802, 81, 106, 35), "Open", Action::File(false), false);
+            self.button(
+                p,
+                (918, 81, 126, 35),
+                if self.tab == 2 {
+                    "Save keys"
+                } else {
+                    "Save design"
+                },
+                Action::File(true),
+                false,
+            );
+        }
         match self.tab {
             0 => self.lighting(p),
             1 => self.display(p),
             3 => self.profiles(p),
             _ => self.actuation(p),
         }
-        p.fill((36, 575, 1008, 1), 0x344151, 0);
-        p.label((36, 583, 1008, 40), &self.status, 16, DIM, false);
+        p.fill((36, 691, 1008, 1), 0x2a2d37, 0);
+        let hint=match self.hover {
+            Some(Action::Undo)=>Some("Undo the last display edit    Ctrl+Z".into()),
+            Some(Action::Redo)=>Some("Redo the display edit    Ctrl+Y".into()),
+            Some(Action::Refresh)=>Some("Refresh the USB connection".into()),
+            Some(Action::Same)=>Some("Select all keys matching the selected colour.".into()),
+            Some(Action::Visibility(i))=>Some(if self.studio.visible[i]{"Hide this layer"}else{"Show this layer"}.into()),
+            Some(Action::Key(id)) if self.tab==0=>layout().iter().find(|k|k.id==id).map(|k|format!("{}   ·   #{:06X}   ·   Right-click to sample the final colour",k.label,self.studio.at(self.time())[id])),
+            Some(Action::Color(_)|Action::Preset(_)|Action::Direction(_))=>Some("Click to fill the selection in this layer. Ctrl+Z undoes a fill.".into()),
+            Some(Action::Mode(_))=>Some("Previewing this brush. Choose a colour or use Fill selection to keep it.".into()),
+            Some(Action::Fill)=>Some("Previewing the fill. Click to keep it in this layer.".into()),
+            Some(Action::Apply) if self.tab==0=>Some("Send the entire lighting design to the keyboard temporarily. Close GG and Prism first.".into()),
+            Some(Action::Erase)=>Some("Reveal the layers underneath. For unlit keys, fill with black instead.".into()),
+            Some(Action::Test)=>Some("Highlight Windows key presses in this window. Physical travel is unavailable.".into()),
+            _=>None,
+        };
+        p.label(
+            (36, 696, 1008, 40),
+            hint.as_deref().unwrap_or(&self.status),
+            16,
+            DIM,
+            false,
+        );
         if let Some(&((x, y, w, h), _)) = self.focus.and_then(|i| self.controls.get(i)) {
             for a in [
                 (x, y, w, 2),
@@ -251,37 +433,184 @@ impl App {
             }
         }
     }
+    fn time(&self) -> u64 {
+        self.elapsed + self.playing.map_or(0, |t| t.elapsed().as_millis() as u64)
+    }
+    fn pause(&mut self, h: HWND) {
+        self.elapsed = self.time();
+        self.playing = None;
+        if self.stream.take().is_some() {
+            if let Some((t, _)) = &mut self.job {
+                *t = Instant::now();
+            }
+            self.stopping = true;
+            self.status = "Returning control to the keyboard…".into();
+        }
+        unsafe {
+            KillTimer(h, 2);
+        }
+    }
+    fn play(&mut self, h: HWND) {
+        if self.playing.is_none() {
+            self.playing = Some(Instant::now());
+            unsafe {
+                SetTimer(h, 2, 50, None);
+            }
+        }
+    }
+    fn motion_editor(&mut self, p: &Paint) {
+        let i = self.layer;
+        for (j, name) in ["Still", "Breathe", "Across", "Down", "Ripple"]
+            .iter()
+            .enumerate()
+        {
+            self.button(
+                p,
+                (305 + j as i32 * 86, 444, 82, 33),
+                name,
+                Action::Effect(j as u8),
+                self.studio.effect[i] == j as u8,
+            );
+        }
+        p.label((310, 488, 100, 34), "Cycle", 16, INK, false);
+        self.button(p, (392, 488, 40, 34), "−", Action::Period(-1), false);
+        p.label(
+            (435, 488, 93, 34),
+            &format!("{} sec", self.studio.period[i]),
+            16,
+            INK,
+            true,
+        );
+        self.button(p, (531, 488, 40, 34), "+", Action::Period(1), false);
+        self.button(
+            p,
+            (588, 488, 138, 34),
+            "Reverse",
+            Action::Reverse,
+            self.studio.reverse[i],
+        );
+        let duration = self.studio.period[i] as u64 * 1000;
+        p.fill((310, 540, 416, 4), 0x393c4b, 3);
+        p.fill(
+            (
+                310,
+                540,
+                (self.time() % duration * 416 / duration) as i32,
+                4,
+            ),
+            MINT,
+            3,
+        );
+        self.button(
+            p,
+            (308, 563, 140, 43),
+            if self.playing.is_some() {
+                "Pause"
+            } else {
+                "Preview"
+            },
+            Action::Play,
+            false,
+        );
+        self.button(p, (456, 563, 85, 43), "+0.1 s", Action::StepTime, false);
+        if self.stream.is_some() {
+            p.label((550, 563, 178, 43), "Live on keyboard", 16, MINT, true);
+        } else {
+            self.button(
+                p,
+                (550, 563, 178, 43),
+                "Play on keyboard",
+                Action::Stream,
+                true,
+            );
+        }
+    }
     fn lighting(&mut self, p: &Paint) {
         let keys = layout();
         let count = keys.iter().filter(|k| self.selected[k.id]).count();
         p.label(
-            (36, 132, 215, 36),
+            (36, 128, 172, 34),
             &format!("{count} keys selected"),
-            19,
+            15,
             INK,
             false,
         );
-        p.label((257,132,780,36),"Click a key to select it. Ctrl + click to add or remove. Pick a colour, then apply the full layout.",16,DIM,false);
-        p.fill((36, 179, 1008, 299), PANEL, 20);
-        for k in keys {
-            let a = (
-                57 + k.x * 10,
-                193 + 37 * k.y + if k.y > 0 { 5 } else { 0 },
-                k.width * 10 - 4,
-                37 * k.height - 5,
+        for (i, title) in [
+            "All", "WASD", "Arrows", "Pad", "F keys", "Letters", "Invert", "None",
+        ]
+        .iter()
+        .enumerate()
+        {
+            self.button(
+                p,
+                (214 + i as i32 * 83, 129, 76, 32),
+                title,
+                Action::Group(i),
+                false,
             );
-            let (x, y, w, h) = a;
-            let color = self.colors[k.id];
+        }
+        self.button(p, (948, 129, 42, 32), "Undo", Action::Undo, false);
+        self.button(p, (1002, 129, 42, 32), "Redo", Action::Redo, false);
+        p.fill((36, 172, 1008, 246), 0x30313e, 28);
+        p.fill((37, 173, 1006, 244), 0x171820, 26);
+        p.fill((52, 178, 976, 234), 0x101117, 22);
+        p.fill((839, 183, 111, 31), 0x07080b, 10);
+        p.label((839, 183, 111, 31), "A P E X   P R O", 12, 0xb7bacb, true);
+        let mut preview = self.studio;
+        let mut brush = self.brush;
+        match self.hover {
+            Some(Action::Color(c)) => brush.stops[self.stop] = c,
+            Some(Action::Preset(i)) => brush.preset = i,
+            Some(Action::Direction(i)) => brush.direction = i,
+            Some(Action::Mode(i)) => brush.mode = i,
+            _ => (),
+        }
+        if matches!(
+            self.hover,
+            Some(
+                Action::Fill
+                    | Action::Color(_)
+                    | Action::Mode(_)
+                    | Action::Preset(_)
+                    | Action::Direction(_)
+            )
+        ) {
+            brush.paint(&mut preview.layers[self.layer], &self.selected)
+        }
+        let frame = preview.at(self.time());
+        let all = count == keys.len();
+        for k in keys {
+            let x = 80 + k.x * 10;
+            let y = 183 + k.y * 37 + if k.y > 0 { 5 } else { 0 };
+            let w = k.width * 10 - 4;
+            let h = k.height * 37 - 5;
+            let a = (x, y, w, h);
+            let c = frame[k.id];
+            let sel = self.selected[k.id] && !all;
+            let surface = studio::mix(0x171822, c, 0.30);
+            p.fill(
+                (x - 2, y - 2, w + 4, h + 4),
+                studio::mix(0x101117, c, 0.10),
+                13,
+            );
             p.fill(
                 a,
-                if self.selected[k.id] {
-                    0x536779
+                if self.hover == Some(Action::Key(k.id)) {
+                    0xffffff
+                } else if sel {
+                    0xe0fff8
                 } else {
-                    0x2a3442
+                    studio::mix(0x272935, c, 0.52)
                 },
                 9,
             );
-            p.fill((x + 4, y + h - 6, w - 8, 3), color, 3);
+            let gap = if sel || self.hover == Some(Action::Key(k.id)) {
+                2
+            } else {
+                1
+            };
+            p.fill((x + gap, y + gap, w - gap * 2, h - gap * 2), surface, 7);
+            p.fill((x + 5, y + h - 5, w - 10, 2), c, 3);
             p.label(
                 (x, y, w, h - 3),
                 k.label,
@@ -291,48 +620,233 @@ impl App {
             );
             self.controls.push((a, Action::Key(k.id)));
         }
-        for (i, s) in ["All", "WASD", "Arrows", "Pad"].iter().enumerate() {
+        if let Some((x, y, _, _)) = self.drag {
+            let (a, b) = self.point;
+            let (l, t, w, h) = (x.min(a), y.min(b), (x - a).abs(), (y - b).abs());
+            for rect in [
+                (l, t, w, 1),
+                (l, t + h, w, 1),
+                (l, t, 1, h),
+                (l + w, t, 1, h),
+            ] {
+                p.fill(rect, MINT, 0)
+            }
+        }
+        for area in [
+            (36, 430, 245, 197),
+            (293, 430, 451, 197),
+            (756, 430, 288, 197),
+        ] {
+            let (x, y, w, h) = area;
+            p.fill(area, 0x2a2c36, 24);
+            p.fill((x + 1, y + 1, w - 2, h - 2), PANEL, 23)
+        }
+        p.label((53, 439, 210, 29), "Layers", 17, INK, false);
+        for i in 0..3 {
+            let y = 471 + (2 - i as i32) * 38;
+            let n = self.studio.layers[i]
+                .iter()
+                .filter(|c| **c != studio::CLEAR)
+                .count();
+            let title = format!(
+                "{}  ·  {}",
+                ["Base", "Accent", "Top"][i],
+                if n == 0 {
+                    "Empty".into()
+                } else {
+                    format!("{}%", self.studio.opacity[i])
+                }
+            );
             self.button(
                 p,
-                (42 + i as i32 * 79, 429, 72, 35),
-                s,
-                Action::Group(i),
+                (50, y, 169, 32),
+                &title,
+                Action::Layer(i),
+                self.layer == i,
+            );
+            self.button(
+                p,
+                (224, y, 43, 32),
+                if self.studio.visible[i] {
+                    "Hide"
+                } else {
+                    "Show"
+                },
+                Action::Visibility(i),
                 false,
-            )
+            );
         }
-        for (i, c) in PALETTE.iter().enumerate() {
-            let a = (395 + i as i32 * 39, 432, 30, 30);
-            p.fill(a, *c, 30);
-            self.controls.push((a, Action::Color(*c)))
-        }
-        self.button(p, (795, 429, 79, 35), "Off", Action::Color(0), false);
         self.button(
             p,
-            (884, 429, 144, 35),
-            "Custom colour",
-            Action::Custom,
+            (50, 586, 217, 30),
+            "Erase selection",
+            Action::Erase,
             false,
         );
+        if self.motion {
+            self.motion_editor(p)
+        } else {
+            for (i, name) in ["Solid", "Linear", "Radial", "Presets"].iter().enumerate() {
+                self.button(
+                    p,
+                    (307 + i as i32 * 106, 444, 100, 33),
+                    name,
+                    Action::Mode(i),
+                    self.brush.mode == i,
+                )
+            }
+            if self.brush.mode != 3 {
+                for i in 0..if self.brush.mode == 0 { 1 } else { 2 } {
+                    let x = 307 + i as i32 * 126;
+                    let c = self.brush.stops[i];
+                    self.button(
+                        p,
+                        (x, 487, 120, 33),
+                        &format!("      #{c:06X}"),
+                        Action::Stop(i),
+                        self.stop == i,
+                    );
+                    p.fill((x + 9, 494, 19, 19), c, 18);
+                }
+                self.button(p, (560, 487, 87, 33), "Custom", Action::Custom, false);
+                self.button(p, (654, 487, 76, 33), "Black", Action::Color(0), false);
+                for (i, c) in PALETTE.iter().enumerate() {
+                    let a = (309 + i as i32 * 43, 531, 30, 30);
+                    p.fill(a, *c, 30);
+                    self.controls.push((a, Action::Color(*c)));
+                }
+            } else {
+                for (i, (name, _)) in studio::PALETTES.iter().enumerate() {
+                    let x = 307 + (i as i32 % 3) * 142;
+                    let y = 484 + (i as i32 / 3) * 44;
+                    let a = (x, y, 136, 40);
+                    if self.brush.preset == i || self.hover == Some(Action::Preset(i)) {
+                        p.fill(a, 0x36324b, 8)
+                    }
+                    p.label((x, y, 136, 27), name, 14, INK, true);
+                    let mut sample = self.brush;
+                    sample.preset = i;
+                    for j in 0..40 {
+                        p.fill(
+                            (x + 8 + j * 3, y + 28, 3, 6),
+                            sample.sample(j as f32 / 39.),
+                            0,
+                        )
+                    }
+                    self.controls.push((a, Action::Preset(i)));
+                }
+            }
+            for i in 0..140 {
+                p.fill(
+                    (308 + i * 3, 575, 3, 7),
+                    self.brush.sample(i as f32 / 139.),
+                    0,
+                )
+            }
+            if matches!(self.brush.mode, 1 | 3) {
+                for (i, name) in ["Across", "Down", "Diagonal", "Rising"].iter().enumerate() {
+                    self.button(
+                        p,
+                        (307 + i as i32 * 106, 589, 100, 28),
+                        name,
+                        Action::Direction(i),
+                        self.brush.direction == i,
+                    )
+                }
+            } else {
+                p.label(
+                    (307, 588, 420, 30),
+                    "Pick a colour to fill the selection.",
+                    14,
+                    DIM,
+                    false,
+                );
+            }
+        }
+        for (i, (name, v)) in [
+            ("Layer opacity", self.studio.opacity[self.layer]),
+            ("Overall brightness", self.studio.brightness),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 442 + i as i32 * 58;
+            p.label((775, y, 176, 25), name, 16, INK, false);
+            p.label((966, y, 62, 25), &format!("{v}%"), 16, MINT, true);
+            p.fill((779, y + 37, 240, 5), 0x393c4b, 4);
+            let w = v as i32 * 240 / 100;
+            if w > 0 {
+                p.fill((779, y + 37, w, 5), MINT, 4)
+            }
+            p.fill((771 + w, y + 31, 17, 17), 0xe5deff, 17);
+            self.controls
+                .push(((769, y + 25, 262, 28), Action::Level(i)));
+        }
+        if self.motion {
+            self.button(
+                p,
+                (771, 568, 258, 45),
+                "Restart from beginning",
+                Action::Restart,
+                false,
+            );
+        } else {
+            self.button(
+                p,
+                (771, 568, 258, 45),
+                "Fill selection",
+                Action::Fill,
+                false,
+            );
+        }
+        self.button(
+            p,
+            (36, 637, 162, 42),
+            if self.motion {
+                "Edit colours"
+            } else {
+                "Motion effects"
+            },
+            Action::Motion,
+            false,
+        );
+        self.button(p, (208, 637, 150, 42), "Select same", Action::Same, false);
         p.label(
-            (36, 502, 550, 43),
-            "Temporary colours  /  Reconnect USB to return to onboard lighting.",
-            16,
+            (372, 637, 211, 42),
+            if self.stream.is_some() {
+                "Live on keyboard"
+            } else if self.playing.is_some() {
+                "Local preview"
+            } else {
+                "Drag to select keys"
+            },
+            15,
             DIM,
             false,
         );
         self.button(
             p,
-            (602, 502, 222, 43),
-            "Use onboard lighting",
+            (585, 637, 226, 42),
+            "Restore onboard RGB",
             Action::Restore,
             false,
         );
         self.button(
             p,
-            (838, 502, 206, 43),
-            "Apply lighting",
-            Action::Apply,
-            true,
+            (823, 637, 221, 42),
+            if self.stream.is_some() {
+                "Stop playback"
+            } else if self.studio.animated() {
+                "Apply one frame"
+            } else {
+                "Apply lighting"
+            },
+            if self.stream.is_some() {
+                Action::Stream
+            } else {
+                Action::Apply
+            },
+            !self.motion || self.stream.is_some(),
         );
     }
     fn display(&mut self, p: &Paint) {
@@ -344,10 +858,28 @@ impl App {
             false,
         );
         p.fill((36, 179, 1008, 299), PANEL, 20);
-        p.fill((92, 188, 896, 280), 0x0b0f14, 0);
+        p.fill((92, 188, 896, 280), 0x0b0c11, 0);
+        for x in (0..128).step_by(4) {
+            for y in (0..40).step_by(4) {
+                p.fill((95 + x * 7, 191 + y * 7, 2, 2), 0x30313e, 2)
+            }
+        }
+        p.fill((36, 569, 1008, 95), PANEL, 20);
+        p.label((58, 583, 220, 30), "OLED preview", 17, INK, false);
+        p.label(
+            (58, 615, 490, 28),
+            "The guide dots only appear in the editor.",
+            15,
+            DIM,
+            false,
+        );
+        p.fill((867, 593, 144, 56), 0x060609, 10);
+        self.button(p, (571, 594, 114, 42), "Undo", Action::Undo, false);
+        self.button(p, (699, 594, 114, 42), "Redo", Action::Redo, false);
         for y in 0..40 {
             for x in 0..128 {
                 if self.pixels[(16 * y + x / 8) as usize] & (128 >> (x % 8)) != 0 {
+                    p.fill((875 + x, 601 + y, 1, 1), INK, 0);
                     p.fill((92 + x * 7, 188 + y * 7, 7, 7), INK, 0)
                 }
             }
@@ -367,45 +899,57 @@ impl App {
     fn profiles(&mut self, p: &Paint) {
         p.label(
             (36, 136, 1000, 36),
-            "Onboard profiles     /     Read-only     /     Distances from linked GG snapshots",
+            "Read-only   ·   Distances come from linked snapshots",
             18,
             INK,
             false,
         );
         p.fill((36, 179, 1008, 299), PANEL, 20);
-        for i in 0..5 {
-            let y = 192 + 55 * i as i32;
+        if self.slots.is_empty() {
+            p.icon((480, 214, 120, 72), "\u{e8b7}", 46, MINT);
             p.label(
-                (65, y, 110, 42),
-                &format!("Slot 0{}", i + 1),
-                17,
-                MINT,
-                false,
+                (90, 291, 900, 42),
+                "Read your five saved profiles",
+                23,
+                INK,
+                true,
             );
-            if let Some(slot) = self.slots.get(i) {
-                p.label((180, y, 234, 42), &slot.title, 18, INK, false);
-                p.label((420, y, 252, 42), &slot.detail, 15, DIM, false);
-                if let Some(Some(snap)) = self.links.get(i) {
-                    p.label((680, y, 115, 42), &snap.summary(), 17, MINT, true);
-                    self.button(
-                        p,
-                        (805, y + 3, 144, 36),
-                        "Edit actuation",
-                        Action::UseSlot(i),
-                        false,
-                    );
-                    self.button(p, (956, y + 3, 66, 36), "Link", Action::LinkSlot(i), false);
+            p.label((90,337,900,31),"Close GG and Prism, then choose Read all slots. Your keyboard settings stay unchanged.",16,DIM,true);
+        } else {
+            for i in 0..5 {
+                let y = 192 + 55 * i as i32;
+                p.label(
+                    (65, y, 110, 42),
+                    &format!("Slot 0{}", i + 1),
+                    17,
+                    MINT,
+                    false,
+                );
+                if let Some(slot) = self.slots.get(i) {
+                    p.label((180, y, 234, 42), &slot.title, 18, INK, false);
+                    p.label((420, y, 252, 42), &slot.detail, 15, DIM, false);
+                    if let Some(Some(snap)) = self.links.get(i) {
+                        p.label((680, y, 115, 42), &snap.summary(), 17, MINT, true);
+                        self.button(
+                            p,
+                            (805, y + 3, 144, 36),
+                            "Edit actuation",
+                            Action::UseSlot(i),
+                            false,
+                        );
+                        self.button(p, (956, y + 3, 66, 36), "Link", Action::LinkSlot(i), false);
+                    } else {
+                        self.button(
+                            p,
+                            (805, y + 3, 217, 36),
+                            "Link GG snapshot",
+                            Action::LinkSlot(i),
+                            false,
+                        );
+                    }
                 } else {
-                    self.button(
-                        p,
-                        (805, y + 3, 217, 36),
-                        "Link GG snapshot",
-                        Action::LinkSlot(i),
-                        false,
-                    );
+                    p.label((180, y, 760, 42), "Not read", 16, DIM, false);
                 }
-            } else {
-                p.label((180, y, 760, 42), "Not read", 16, DIM, false);
             }
         }
         p.label(
@@ -448,7 +992,7 @@ impl App {
         };
         p.label(
             (36, 131, 660, 38),
-            "Primary actuation     /     Ctrl + click to select multiple keys",
+            "Ctrl-click to select multiple switches",
             18,
             INK,
             false,
@@ -477,17 +1021,22 @@ impl App {
                 k.height * 61 - 5,
             );
             let (x, y, w, h) = a;
-            let selected = self.keys.contains(k.id);
+            let selected = self.keys.contains(k.id) && !self.testing;
+            let down = self.held[k.id];
             let value = self.keys.draft.tenths(k.id);
             let cached = self.base.as_ref().and_then(|(base, _)| base.value(k.id));
             p.fill(
                 a,
-                if selected {
+                if down {
+                    0xffcf78
+                } else if selected {
                     MINT
-                } else if value.is_some() {
-                    0x294350
+                } else if self.hover == Some(Action::Switch(k.id)) {
+                    0x484658
+                } else if let Some(depth) = value {
+                    studio::mix(0x173e46, 0x513463, depth as f32 / 40.)
                 } else {
-                    0x293342
+                    0x282b35
                 },
                 12,
             );
@@ -495,7 +1044,7 @@ impl App {
                 (x, y + 3, w, 25),
                 k.label,
                 15,
-                if selected { BG } else { INK },
+                if selected || down { BG } else { INK },
                 true,
             );
             let lower = value
@@ -506,10 +1055,10 @@ impl App {
                 (x, y + h - 27, w, 23),
                 &lower,
                 14,
-                if selected {
+                if selected || down {
                     BG
                 } else if value.is_some() {
-                    MINT
+                    INK
                 } else {
                     DIM
                 },
@@ -520,7 +1069,7 @@ impl App {
         p.fill((742, 179, 302, 337), PANEL, 18);
         p.label(
             (762, 197, 262, 26),
-            &format!("Selected    /    {selection}"),
+            &format!("Target for {selection}"),
             17,
             INK,
             false,
@@ -530,7 +1079,7 @@ impl App {
         self.button(p, (762, 243, 45, 43), "−", Action::Step(-1), false);
         p.label((812, 234, 162, 58), &mm, 30, INK, true);
         self.button(p, (979, 243, 45, 43), "+", Action::Step(1), false);
-        p.fill((768, 316, 249, 5), 0x44526b, 4);
+        p.fill((768, 316, 249, 5), 0x393c4b, 4);
         let pos = 768 + (v as i32 - 1) * 249 / 39;
         p.fill((768, 316, pos - 768, 5), MINT, 4);
         p.fill((pos - 7, 311, 15, 15), MINT, 15);
@@ -542,7 +1091,7 @@ impl App {
             (762, 381, 262, 44),
             "Set selected keys",
             Action::SetKeys,
-            false,
+            true,
         );
         self.button(
             p,
@@ -552,10 +1101,32 @@ impl App {
             false,
         );
         let count = self.keys.draft.edits().count();
+        p.fill((36, 581, 1008, 90), PANEL, 16);
+        self.button(
+            p,
+            (54, 603, 168, 45),
+            if self.testing {
+                "Stop testing"
+            } else {
+                "Test keys"
+            },
+            Action::Test,
+            self.testing,
+        );
+        let caption = if self.testing {
+            format!(
+                "{} held   ·   Press keys to test. Esc exits.",
+                self.held.iter().filter(|v| **v).count()
+            )
+        } else {
+            "Live key test".to_string()
+        };
+        p.label((247, 590, 775, 34), &caption, 18, INK, false);
+        p.label((247,626,775,30),"Windows press and release events from any keyboard. Values above are settings, not measured travel.",15,DIM,false);
         self.button(
             p,
             (36, 527, 164, 37),
-            "Load GG snapshot",
+            "Load snapshot",
             Action::ImportBase,
             false,
         );
@@ -582,7 +1153,7 @@ impl App {
                 true,
             );
         } else {
-            p.label((214,527,826,37),&format!("{count} local edits   /   For experimental preview, load an .apexbase file exported from GG."),16,DIM,false);
+            p.label((214,527,826,37),&format!("{count} local edits   /   Open a linked slot in Profiles or load a GG snapshot for temporary preview."),16,DIM,false);
         }
     }
     fn draw(&mut self, x: i32, y: i32, start: bool) {
@@ -612,17 +1183,20 @@ impl App {
         if self.undo.len() >= 32 {
             self.undo.remove(0);
         }
-        self.undo.push((self.colors, self.pixels));
+        self.redo.clear();
+        self.undo.push((self.studio, self.pixels));
     }
     fn undo(&mut self) {
         if let Some((colors, pixels)) = self.undo.pop() {
-            self.colors = colors;
+            self.redo.push((self.studio, self.pixels));
+            self.studio = colors;
             self.pixels = pixels;
-            self.status = "Preview edit undone. No USB changes.".into();
+            self.status = "Display edit undone.".into();
         }
     }
     fn submit(&mut self, h: HWND, r: Request) {
         if self.job.is_some() {
+            self.status = "USB is busy. Finish the current operation first.".into();
             return;
         }
         if matches!(r, Request::Slots | Request::Detect) {
@@ -679,8 +1253,14 @@ impl App {
                 }
                 self.status = e
             }
-            Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 24 => return,
+            Err(mpsc::TryRecvError::Empty)
+                if self.stream.is_some() || t.elapsed().as_secs() < 24 =>
+            {
+                return;
+            }
             _ => {
+                self.stopping = false;
+                self.stream = None;
                 self.status = "USB did not respond. Check the keyboard and restart the app.".into();
                 unsafe {
                     KillTimer(h, 1);
@@ -688,6 +1268,11 @@ impl App {
                 return;
             }
         }
+        if self.stream.is_some() {
+            self.stream = None;
+            self.pause(h);
+        }
+        self.stopping = false;
         self.sending_preview = false;
         self.job = None;
         unsafe {
@@ -695,17 +1280,59 @@ impl App {
         }
     }
     fn action(&mut self, h: HWND, a: Action) {
-        if matches!(a, Action::Color(_) | Action::Clear | Action::Invert) {
+        if matches!(a, Action::Fill | Action::Erase)
+            && !layout().iter().any(|k| self.selected[k.id])
+        {
+            self.status = "Select keys on the layout first.".into();
+            return;
+        }
+        if matches!(
+            a,
+            Action::Fill | Action::Erase | Action::Visibility(_) | Action::Clear | Action::Invert
+        ) {
             self.checkpoint();
         }
         match a {
             Action::Tab(t) => {
+                if t != 0 && self.playing.is_some() {
+                    self.pause(h);
+                }
+                self.held.fill(false);
+                self.testing = false;
+                self.hover = None;
                 self.tab = t;
                 self.focus = None;
                 self.drawing = None
             }
-            Action::Switch(id) => self.keys.select(id, unsafe { GetKeyState(17) } < 0),
-            Action::SwitchGroup(wasd) => self.keys.group(wasd),
+            Action::Switch(id) => {
+                self.keys.select(id, unsafe { GetKeyState(17) } < 0);
+                if self.keys.count() == 1
+                    && let Some(v) = self
+                        .keys
+                        .draft
+                        .tenths(id)
+                        .or_else(|| self.base.as_ref()?.0.value(id))
+                {
+                    self.keys.target = v;
+                }
+            }
+            Action::SwitchGroup(wasd) => {
+                self.keys.group(wasd);
+                let mut values = layout()
+                    .into_iter()
+                    .filter(|k| self.keys.contains(k.id))
+                    .map(|k| {
+                        self.keys
+                            .draft
+                            .tenths(k.id)
+                            .or_else(|| self.base.as_ref()?.0.value(k.id))
+                    });
+                if let Some(Some(value)) = values.next()
+                    && values.all(|v| v == Some(value))
+                {
+                    self.keys.target = value;
+                }
+            }
             Action::Step(n) => {
                 self.keys.target = self.keys.target.saturating_add_signed(n).clamp(1, 40)
             }
@@ -771,16 +1398,164 @@ impl App {
                         0 => true,
                         1 => [26, 4, 22, 7].contains(&id),
                         2 => (79..=82).contains(&id),
-                        _ => (83..=99).contains(&id),
+                        3 => (83..=99).contains(&id),
+                        4 => (58..=69).contains(&id),
+                        5 => (4..=29).contains(&id),
+                        6 => !*s,
+                        _ => false,
                     }
                 }
             }
+            Action::Motion => {
+                self.motion = !self.motion;
+                self.focus = None;
+            }
+            Action::Play => {
+                if self.playing.is_some() {
+                    self.pause(h)
+                } else {
+                    self.play(h)
+                }
+            }
+            Action::Restart => {
+                self.elapsed = 0;
+                if self.playing.is_some() {
+                    self.playing = Some(Instant::now())
+                }
+            }
+            Action::StepTime => {
+                self.pause(h);
+                self.elapsed += 100;
+            }
+            Action::Effect(i) => {
+                if i != 0
+                    && self.studio.layers[self.layer]
+                        .iter()
+                        .all(|c| *c == studio::CLEAR)
+                {
+                    self.status =
+                        "Fill this layer with colour first, or select a painted layer.".into();
+                    return;
+                }
+                self.checkpoint();
+                self.studio.effect[self.layer] = i;
+                if i != 0 {
+                    self.play(h)
+                } else if !self.studio.animated() {
+                    self.pause(h)
+                }
+            }
+            Action::Period(delta) => {
+                self.checkpoint();
+                self.studio.period[self.layer] = self.studio.period[self.layer]
+                    .saturating_add_signed(delta)
+                    .clamp(1, 16)
+            }
+            Action::Reverse => {
+                self.checkpoint();
+                self.studio.reverse[self.layer] ^= true;
+            }
+            Action::Stream => {
+                if self.stream.is_some() {
+                    self.pause(h)
+                } else if self.job.is_none() {
+                    if !self.studio.animated() {
+                        self.status = "Choose a motion effect on a visible layer first.".into();
+                        return;
+                    }
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    self.submit(h, Request::Playback(rx));
+                    self.stream = Some(tx);
+                    self.play(h);
+                    self.status =
+                        "Playback requested. Edits go live until you stop or leave Lighting."
+                            .into();
+                }
+            }
+            Action::Same => {
+                let frame = self.studio.at(self.time());
+                let mut selected = layout()
+                    .into_iter()
+                    .filter(|k| self.selected[k.id])
+                    .map(|k| frame[k.id]);
+                let Some(c) = selected.next() else {
+                    self.status = "Pick a key to match its colour.".into();
+                    return;
+                };
+                if selected.any(|v| v != c) {
+                    self.status = "Select one colour first, then use Select same.".into();
+                    return;
+                }
+
+                self.selected = frame.map(|v| v == c);
+            }
+            Action::Test => {
+                self.testing = !self.testing;
+                self.held.fill(false);
+                self.focus = None;
+            }
+            Action::Undo => self.undo(),
+            Action::Redo => {
+                if let Some((studio, pixels)) = self.redo.pop() {
+                    self.undo.push((self.studio, self.pixels));
+                    self.studio = studio;
+                    self.pixels = pixels;
+                    self.status = "Preview edit redone.".into()
+                }
+            }
             Action::Color(c) => {
-                for (key, on) in self.colors.iter_mut().zip(self.selected) {
-                    if on {
-                        *key = c
+                self.brush.stops[self.stop] = c;
+                self.action(h, Action::Fill)
+            }
+            Action::Preset(i) => {
+                self.brush.preset = i;
+                self.action(h, Action::Fill)
+            }
+            Action::Layer(i) => self.layer = i,
+            Action::Visibility(i) => self.studio.visible[i] = !self.studio.visible[i],
+            Action::Stop(i) => self.stop = i,
+            Action::Mode(i) => {
+                self.brush.mode = i;
+                self.stop = 0
+            }
+            Action::Direction(i) => {
+                self.brush.direction = i;
+                self.action(h, Action::Fill)
+            }
+            Action::Level(i) => {
+                self.checkpoint();
+                if self.focus.is_some() {
+                    let v = if i == 0 {
+                        &mut self.studio.opacity[self.layer]
+                    } else {
+                        &mut self.studio.brightness
+                    };
+                    *v = if *v == 100 { 0 } else { (*v + 5).min(100) };
+                } else {
+                    self.level = Some(i)
+                }
+            }
+            Action::Fill | Action::Erase => {
+                let layer = &mut self.studio.layers[self.layer];
+                if a == Action::Fill {
+                    self.brush.paint(layer, &self.selected)
+                } else {
+                    for (id, on) in self.selected.iter().enumerate() {
+                        if *on {
+                            layer[id] = studio::CLEAR
+                        }
                     }
                 }
+                self.status = if self.stream.is_some() {
+                    "Live playback. Changes go to the keyboard until you stop.".into()
+                } else if !self.studio.visible[self.layer] {
+                    "Edited a hidden layer. Click its eye icon to see it.".into()
+                } else {
+                    "Local design updated. Use Apply to send the combined frame.".into()
+                };
+            }
+            Action::File(_) if self.stream.is_some() => {
+                self.status = "Stop keyboard playback before opening files.".into()
             }
             Action::File(save) => unsafe {
                 PostMessageW(h, WM_APP + 1, save as usize, 0);
@@ -799,43 +1574,115 @@ impl App {
             Action::Apply => self.submit(
                 h,
                 Request::Feature(Box::new(if self.tab == 0 {
-                    rgb(&self.colors)
+                    rgb(&self.studio.at(self.time()))
                 } else {
                     oled(&self.pixels)
                 })),
             ),
-            Action::Restore => self.submit(h, Request::Restore),
+            Action::Restore => {
+                if self.stream.is_some() {
+                    self.pause(h)
+                } else {
+                    self.submit(h, Request::Restore)
+                }
+            }
         }
     }
 }
-unsafe fn scale(h: HWND) -> f32 {
+// Set 1 make codes carried by focused Win32 key messages, including the E0 flag.
+fn scan_key(code: usize) -> Option<usize> {
+    Some(match code {
+        2..=11 => code + 28,
+        12 => 45,
+        13 => 46,
+        14 => 42,
+        15 => 43,
+        16..=27 => [20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48][code - 16],
+        28 => 40,
+        29 => 224,
+        30..=41 => [4, 22, 7, 9, 10, 11, 13, 14, 15, 51, 52, 53][code - 30],
+        42 => 225,
+        43 => 50,
+        44..=53 => [29, 27, 6, 25, 5, 17, 16, 54, 55, 56][code - 44],
+        54 => 229,
+        56 => 226,
+        57 => 44,
+        58 => 57,
+        86 => 100,
+        0x11d => 228,
+        0x138 => 230,
+        0x15b => 227,
+        0x15c => 231,
+        _ => return None,
+    })
+}
+unsafe fn reduce(dest: HDC, src: HDC, w: i32, h: i32) {
+    SetStretchBltMode(dest, HALFTONE);
+    SetBrushOrgEx(dest, 0, 0, null_mut());
+    StretchBlt(dest, 0, 0, w / 2, h / 2, src, 0, 0, w, h, SRCCOPY);
+}
+unsafe fn viewport(h: HWND) -> (f32, i32, i32) {
     let mut rc = RECT::default();
     GetClientRect(h, &mut rc);
-    (rc.right as f32 / W as f32)
+    let factor = (rc.right as f32 / W as f32)
         .min(rc.bottom as f32 / H as f32)
-        .max(0.1)
+        .max(0.1);
+    (
+        factor,
+        (rc.right - (W as f32 * factor).round() as i32) / 2,
+        (rc.bottom - (H as f32 * factor).round() as i32) / 2,
+    )
+}
+unsafe fn mouse(h: HWND, lp: LPARAM) -> (i32, i32) {
+    let (scale, x, y) = viewport(h);
+    (
+        ((lp as i16 as i32 - x) as f32 / scale) as i32,
+        (((lp >> 16) as i16 as i32 - y) as f32 / scale) as i32,
+    )
 }
 // The window and all GDI objects stay on the UI thread. USB workers only return strings.
 unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
-        WM_CREATE => APP.with_borrow_mut(|s| s.submit(h, Request::Detect)),
+        WM_GETMINMAXINFO => {
+            let mm = &mut *(lp as *mut MINMAXINFO);
+            mm.ptMinTrackSize = POINT { x: 810, y: 600 };
+            return 0;
+        }
+        WM_CREATE => APP.with_borrow_mut(|s| {
+            s.welcome();
+            s.submit(h, Request::Detect)
+        }),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(h, &mut ps);
             let mut r = RECT::default();
             GetClientRect(h, &mut r);
+            let factor = if viewport(h).0 <= 1.35 && r.right * r.bottom <= 1_650_000 {
+                2
+            } else {
+                1
+            };
+            r.right *= factor;
+            r.bottom *= factor;
             let buf = CreateCompatibleDC(dc);
             let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
             let prev = SelectObject(buf, bmp);
             let p = Paint {
                 dc: buf,
-                scale: scale(h),
+                scale: viewport(h).0 * factor as f32,
             };
             let brush = CreateSolidBrush(bgr(BG));
             FillRect(buf, &r, brush);
             DeleteObject(brush);
+            let (_, x, y) = viewport(h);
+            SetViewportOrgEx(buf, x * factor, y * factor, null_mut());
             APP.with_borrow_mut(|s| s.render(&p));
-            BitBlt(dc, 0, 0, r.right, r.bottom, buf, 0, 0, SRCCOPY);
+            SetViewportOrgEx(buf, 0, 0, null_mut());
+            if factor == 2 {
+                reduce(dc, buf, r.right, r.bottom)
+            } else {
+                BitBlt(dc, 0, 0, r.right, r.bottom, buf, 0, 0, SRCCOPY);
+            }
             SelectObject(buf, prev);
             DeleteObject(bmp);
             DeleteDC(buf);
@@ -855,13 +1702,33 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             );
         }
         WM_ERASEBKGND => return 1,
-        WM_TIMER => APP.with_borrow_mut(|s| s.poll(h)),
+        WM_TIMER if wp == 3 => {
+            if !APP.with_borrow(|s| s.stopping) {
+                KillTimer(h, 3);
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
+        WM_TIMER if wp == 2 => APP.with_borrow_mut(|s| {
+            if let Some(tx) = &s.stream {
+                let _ = tx.try_send(s.studio.at(s.time()));
+            }
+        }),
+        WM_TIMER => {
+            APP.with_borrow_mut(|s| s.poll(h));
+            if APP.with_borrow(|s| s.job.is_some()) {
+                return 0;
+            }
+        }
         n if n == WM_APP + 1 => file_dialog(h, wp != 0),
         n if n == WM_APP + 2 => bitmap_dialog(h),
         n if n == WM_APP + 3 => import_base(h, None),
         n if n == WM_APP + 5 => import_base(h, Some(wp)),
         n if n == WM_APP + 4 => confirm_preview(h, wp != 0),
         WM_DEVICECHANGE => APP.with_borrow_mut(|s| {
+            if s.stream.is_some() {
+                s.pause(h);
+            }
             s.slots.clear();
             s.links.clear();
             if s.base.take().is_some() {
@@ -876,7 +1743,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 hwndOwner: h,
                 lpCustColors: colors.as_mut_ptr(),
                 Flags: CC_FULLOPEN | CC_RGBINIT,
-                rgbResult: bgr(MINT),
+                rgbResult: APP.with_borrow(|s| bgr(s.brush.stops[s.stop])),
                 ..Default::default()
             };
             if ChooseColorW(&mut cc) != 0 {
@@ -886,12 +1753,36 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 })
             }
         }
+        0x02a3 => APP.with_borrow_mut(|s| s.hover = None),
+        WM_KILLFOCUS => APP.with_borrow_mut(|s| {
+            s.testing = false;
+            s.held.fill(false);
+            s.hover = None;
+        }),
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP if APP.with_borrow(|s| s.testing) => {
+            if wp == 0x73 && msg == WM_SYSKEYDOWN {
+                return DefWindowProcW(h, msg, wp, lp);
+            }
+            APP.with_borrow_mut(|s| {
+                if wp == 27 {
+                    s.testing = false;
+                    s.held.fill(false)
+                } else if let Some(id) = scan_key(((lp >> 16) & 511) as usize) {
+                    s.held[id] = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                }
+            })
+        }
         WM_KEYDOWN => APP.with_borrow_mut(|s| {
             let n = s.controls.len();
             if n == 0 {
                 return;
             }
             match wp {
+                89 if s.tab < 2 && GetKeyState(17) < 0 => s.action(h, Action::Redo),
+                83 | 79 if s.tab < 3 && GetKeyState(17) < 0 && lp & (1 << 30) == 0 => {
+                    s.action(h, Action::File(wp == 83))
+                }
+                65 if s.tab == 0 && GetKeyState(17) < 0 => s.action(h, Action::Group(0)),
                 90 if GetKeyState(17) < 0 => {
                     if s.tab == 2 {
                         s.keys.undo()
@@ -922,12 +1813,43 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 _ => (),
             }
         }),
+        WM_RBUTTONDOWN => APP.with_borrow_mut(|s| {
+            let (x, y) = mouse(h, lp);
+            if let Some((_, Action::Key(id))) = s.controls.iter().find(|(a, _)| inside(*a, x, y)) {
+                if s.brush.mode == 3 {
+                    s.brush.mode = 0;
+                }
+                s.brush.stops[s.stop] = s.studio.at(s.time())[*id];
+            }
+        }),
         WM_LBUTTONDOWN | WM_MOUSEMOVE => {
-            let x = (lp as i16 as f32 / scale(h)) as i32;
-            let y = ((lp >> 16) as i16 as f32 / scale(h)) as i32;
+            let (x, y) = mouse(h, lp);
             if msg == WM_MOUSEMOVE
-                && (wp & 1 == 0 || APP.with_borrow(|s| s.drawing.is_none() && !s.tracking))
+                && (wp & 1 == 0
+                    || APP.with_borrow(|s| {
+                        s.drag.is_none() && s.level.is_none() && s.drawing.is_none() && !s.tracking
+                    }))
             {
+                APP.with_borrow_mut(|s| {
+                    let next = s
+                        .controls
+                        .iter()
+                        .find(|(a, _)| inside(*a, x, y))
+                        .map(|(_, a)| *a);
+                    if next != s.hover {
+                        if next.is_some() {
+                            let mut ev = TRACKMOUSEEVENT {
+                                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: h,
+                                dwHoverTime: 0,
+                            };
+                            TrackMouseEvent(&mut ev);
+                        }
+                        s.hover = next;
+                        InvalidateRect(h, null_mut(), 0);
+                    }
+                });
                 let cur = APP.with_borrow(|s| {
                     if s.controls.iter().any(|(a, _)| inside(*a, x, y)) {
                         IDC_HAND
@@ -943,6 +1865,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             APP.with_borrow_mut(|s| {
                 if msg == WM_LBUTTONDOWN {
                     s.focus = None;
+                    s.hover = None;
                     match s
                         .controls
                         .iter()
@@ -950,6 +1873,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         .map(|(_, a)| *a)
                     {
                         Some(Action::Track) => s.tracking = true,
+                        Some(Action::Level(i)) => s.action(h, Action::Level(i)),
+                        Some(Action::Key(id)) => {
+                            s.drag = Some((x, y, s.selected, GetKeyState(17) < 0));
+                            s.action(h, Action::Key(id));
+                            return;
+                        }
                         Some(a) => {
                             s.action(h, a);
                             return;
@@ -957,13 +1886,38 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                         None => (),
                     }
                 }
-                if s.tracking {
+                if let Some((ax, ay, original, ctrl)) = s.drag {
+                    s.point = (x, y);
+                    let (l, r, t, b) = (ax.min(x), ax.max(x), ay.min(y), ay.max(y));
+                    s.selected = if ctrl { original } else { [false; 256] };
+                    for &((kx, ky, w, h), a) in &s.controls {
+                        if let Action::Key(id) = a
+                            && kx <= r
+                            && ky <= b
+                            && kx + w > l
+                            && ky + h > t
+                        {
+                            s.selected[id] = !s.selected[id];
+                        }
+                    }
+                } else if let Some(i) = s.level {
+                    let v = (((x - 779).clamp(0, 240) * 100 + 120) / 240) as u8;
+                    if i == 0 {
+                        s.studio.opacity[s.layer] = v
+                    } else {
+                        s.studio.brightness = v
+                    }
+                } else if s.tracking {
                     s.keys.target = (1 + ((x - 768).clamp(0, 249) * 39 + 124) / 249) as u8;
                 } else {
                     s.draw(x, y, msg == WM_LBUTTONDOWN);
                 }
             });
-            if msg == WM_LBUTTONDOWN && APP.with_borrow(|s| s.drawing.is_some() || s.tracking) {
+            if msg == WM_LBUTTONDOWN
+                && APP.with_borrow(|s| {
+                    s.drag.is_some() || s.level.is_some() || s.drawing.is_some() || s.tracking
+                })
+            {
                 SetCapture(h);
             }
         }
@@ -972,24 +1926,53 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             APP.with_borrow_mut(|s| {
                 s.drawing = None;
                 s.tracking = false;
+                s.level = None;
+                s.drag = None;
             });
         }
         WM_CAPTURECHANGED => APP.with_borrow_mut(|s| {
             s.drawing = None;
             s.tracking = false;
+            s.level = None;
+            s.drag = None;
         }),
-        WM_CLOSE if APP.with_borrow(|s| s.pending_preview || s.sending_preview) => {
-            if MessageBoxW(
-                h,
-                w!(
-                    "A temporary actuation preview may still be active. Exiting sends no commands. Choose No to return and reapply the confirmed snapshot, or Yes to exit."
-                ),
-                w!("Exit Apex Pro Control?"),
-                MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
-            ) == IDYES
+        WM_CLOSE if APP.with_borrow(|s| s.stream.is_some() || s.stopping) => {
+            APP.with_borrow_mut(|s| s.pause(h));
+            SetTimer(h, 3, 80, None);
+            return 0;
+        }
+        WM_CLOSE => {
+            let (preview, dirty) = APP.with_borrow(|s| {
+                (
+                    s.pending_preview || s.sending_preview,
+                    s.dirty_design() || s.keys.draft != s.saved_keys,
+                )
+            });
+            if preview
+                && MessageBoxW(
+                    h,
+                    w!(
+                        "A temporary actuation preview may still be active. Exit without reapplying the original snapshot?"
+                    ),
+                    w!("Exit Apex Pro Control?"),
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                ) != IDYES
             {
-                DestroyWindow(h);
+                return 0;
             }
+            if dirty
+                && MessageBoxW(
+                    h,
+                    w!(
+                        "Discard unsaved changes and close? Choose No to return and save your work."
+                    ),
+                    w!("Unsaved changes"),
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+                ) != IDYES
+            {
+                return 0;
+            }
+            DestroyWindow(h);
             return 0;
         }
         WM_DESTROY => {
@@ -1001,6 +1984,33 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
     InvalidateRect(h, null_mut(), 0);
     0
 }
+unsafe fn app_icon(instance: HINSTANCE) -> HICON {
+    let mut image = [0u32; 32 * 32];
+    for y in 0..32 {
+        for x in 0..32 {
+            let i = (x / 10).min(2);
+            let edge = (x as i32 - 16).abs().min(16);
+            let inside = edge < 14 || (4..28).contains(&y);
+            if inside {
+                image[(31 - y) * 32 + x] =
+                    if (3 + i * 10..9 + i * 10).contains(&x) && (13 - i * 4..25).contains(&y) {
+                        [0xff8872ff, 0xffb6a1ff, 0xffe3daff][i]
+                    } else {
+                        0xff191822
+                    }
+            }
+        }
+    }
+    CreateIcon(
+        instance,
+        32,
+        32,
+        1,
+        32,
+        [0u8; 128].as_ptr(),
+        image.as_ptr().cast(),
+    )
+}
 pub fn run() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -1008,6 +2018,7 @@ pub fn run() {
         let cls = WNDCLASSW {
             lpfnWndProc: Some(window),
             hInstance: inst,
+            hIcon: app_icon(inst),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             lpszClassName: w!("ApexControlWindow"),
             style: CS_HREDRAW | CS_VREDRAW,
@@ -1027,7 +2038,7 @@ pub fn run() {
             bottom: (H as f32 * ratio) as i32,
             ..Default::default()
         };
-        let style = WS_OVERLAPPEDWINDOW & !(WS_THICKFRAME | WS_MAXIMIZEBOX);
+        let style = WS_OVERLAPPEDWINDOW;
         AdjustWindowRectExForDpi(&mut r, style, 0, 0, GetDpiForSystem());
         let h = CreateWindowExW(
             0,
@@ -1066,6 +2077,23 @@ unsafe fn file_dialog(h: HWND, save: bool) {
     use std::os::windows::ffi::OsStringExt;
     let mut path = [0u16; 1024];
     let keys = APP.with_borrow(|s| s.tab == 2);
+    if !save
+        && APP.with_borrow(|s| {
+            if keys {
+                s.keys.draft != s.saved_keys
+            } else {
+                s.dirty_design()
+            }
+        })
+        && MessageBoxW(
+            h,
+            w!("Replace unsaved edits with another file?"),
+            w!("Open file"),
+            MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2,
+        ) != IDYES
+    {
+        return;
+    }
     let filter = if keys {
         wide("Actuation draft\0*.apexkeys\0")
     } else {
@@ -1107,28 +2135,41 @@ unsafe fn file_dialog(h: HWND, save: bool) {
             let bytes = if keys {
                 s.keys.draft.encode()
             } else {
-                design(&s.colors, &s.pixels)
+                s.studio.encode(&s.pixels)
             };
             match std::fs::write(path, bytes) {
-                Ok(()) if keys => "Actuation draft saved locally.".into(),
-                Ok(()) => "Lighting and OLED design saved locally.".into(),
+                Ok(()) if keys => {
+                    s.saved_keys = s.keys.draft.clone();
+                    "Actuation draft saved locally.".into()
+                }
+                Ok(()) => {
+                    s.saved = s.studio;
+                    s.saved_pixels = s.pixels;
+                    "Lighting and OLED design saved locally.".into()
+                }
                 Err(e) => e.to_string(),
             }
         } else {
             use std::io::Read;
             let mut bytes = Vec::new();
-            match std::fs::File::open(path).and_then(|f| f.take(2049).read_to_end(&mut bytes)) {
+            match std::fs::File::open(path).and_then(|f| f.take(4097).read_to_end(&mut bytes)) {
                 Ok(_) if keys => match actuation::Draft::decode(&bytes) {
                     Some(draft) => {
+                        s.saved_keys = draft.clone();
                         s.keys.replace(draft);
                         "Actuation draft loaded locally.".into()
                     }
                     None => "Invalid actuation draft.".into(),
                 },
-                Ok(_) => match load_design(&bytes) {
+                Ok(_) => match studio::Studio::decode(&bytes) {
                     Some((c, p)) => {
                         s.checkpoint();
-                        s.colors = c;
+                        s.saved = c;
+                        s.saved_pixels = p;
+                        s.studio = c;
+                        s.pause(h);
+                        s.elapsed = 0;
+                        s.layer = 0;
                         s.pixels = p;
                         "Design loaded into preview. Apply each display separately.".into()
                     }
@@ -1405,11 +2446,135 @@ mod tests {
         });
     }
     #[test]
+    fn layer_workflow() {
+        APP.with_borrow_mut(|s| {
+            s.welcome();
+            assert!(!s.dirty_design());
+            let frame = s.studio.frame();
+            let h = null_mut();
+            for a in [
+                Action::Group(1),
+                Action::Layer(1),
+                Action::Mode(0),
+                Action::Color(0xff00ff),
+            ] {
+                s.action(h, a)
+            }
+            assert!(s.dirty_design());
+            assert_eq!(s.studio.frame()[4], 0xff00ff);
+            s.action(h, Action::Visibility(1));
+            assert_eq!(s.studio.frame(), frame);
+            s.undo();
+            s.undo();
+            assert!(!s.dirty_design());
+            s.action(h, Action::Redo);
+            s.action(h, Action::Group(7));
+            s.selected[4] = true;
+            s.action(h, Action::Same);
+            assert_eq!(s.selected.iter().filter(|v| **v).count(), 4);
+            s.action(h, Action::Erase);
+            assert_eq!(s.studio.frame(), frame);
+        })
+    }
+    #[test]
+    fn native_window_routes_input_and_resizes() {
+        unsafe {
+            let inst = GetModuleHandleW(null_mut());
+            // Use a separate test class. Avoid WM_CREATE hardware discovery.
+            unsafe extern "system" fn test_window(
+                h: HWND,
+                msg: u32,
+                wp: WPARAM,
+                lp: LPARAM,
+            ) -> LRESULT {
+                if matches!(msg, WM_CREATE | WM_DESTROY) {
+                    return 0;
+                }
+                window(h, msg, wp, lp)
+            }
+            let cls = WNDCLASSW {
+                lpfnWndProc: Some(test_window),
+                hInstance: inst,
+                lpszClassName: w!("ApexHiddenTest"),
+                ..Default::default()
+            };
+            assert_ne!(RegisterClassW(&cls), 0);
+            let h = CreateWindowExW(
+                0,
+                cls.lpszClassName,
+                w!("Test"),
+                WS_POPUP,
+                0,
+                0,
+                W,
+                H,
+                null_mut(),
+                null_mut(),
+                inst,
+                null_mut(),
+            );
+            assert!(!h.is_null());
+            for (w, height) in [(W, H), (1440, 810), (980, 820)] {
+                SetWindowPos(
+                    h,
+                    null_mut(),
+                    0,
+                    0,
+                    w,
+                    height,
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+                let (factor, x, y) = viewport(h);
+                let click = |a: i32, b: i32| {
+                    SendMessageW(h, WM_PAINT, 0, 0);
+                    let lp =
+                        (((b as f32 * factor) as i32 + y) << 16) | ((a as f32 * factor) as i32 + x);
+                    SendMessageW(h, WM_LBUTTONDOWN, 1, lp as isize);
+                    SendMessageW(h, WM_LBUTTONUP, 0, lp as isize);
+                };
+                click(580, 38);
+                assert_eq!(APP.with_borrow(|s| s.tab), 2);
+                click(120, 620);
+                SendMessageW(h, WM_KEYDOWN, 65, 30 << 16);
+                SendMessageW(h, WM_KEYDOWN, 87, 17 << 16);
+                assert!(APP.with_borrow(|s| s.testing && s.held[4] && s.held[26]));
+                SendMessageW(h, WM_KEYUP, 65, 30 << 16);
+                assert!(APP.with_borrow(|s| !s.held[4] && s.held[26]));
+                SendMessageW(h, WM_KILLFOCUS, 0, 0);
+                assert!(APP.with_borrow(|s| !s.testing && !s.held.iter().any(|v| *v)));
+                click(300, 38);
+                assert_eq!(APP.with_borrow(|s| s.tab), 0);
+            }
+            DestroyWindow(h);
+            UnregisterClassW(cls.lpszClassName, inst);
+        }
+    }
+    #[test]
+    fn scan_codes_follow_the_physical_layout() {
+        let mut ids = std::collections::BTreeSet::new();
+        for code in 0..512 {
+            if let Some(id) = scan_key(code) {
+                assert!(actuation::adjustable(id));
+                assert!(ids.insert(id));
+            }
+        }
+        assert_eq!(ids.len(), 61);
+        assert_eq!(scan_key(30), Some(4));
+        assert_eq!(scan_key(86), Some(100));
+        assert_eq!(scan_key(0x11d), Some(228));
+    }
+    #[test]
     fn controls_clear_the_keyboard() {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             APP.with_borrow_mut(|s| {
-                for tab in [1, 2, 3, 0] {
+                for tab in [1, 2, 3, 0, 0, 0, 0, 0] {
+                    if tab == 0 {
+                        if s.brush.mode == 3 {
+                            s.motion = true;
+                        }
+                        s.brush.mode = (s.brush.mode + 1) % 4;
+                    }
                     s.action(null_mut(), Action::Tab(tab));
                     s.render(&Paint { dc, scale: 1.0 });
                     for (i, (a, _)) in s.controls.iter().enumerate() {
@@ -1423,9 +2588,14 @@ mod tests {
                         }
                     }
                 }
+                s.brush.mode = 0;
+                s.motion = false;
                 s.action(null_mut(), Action::Group(1));
                 s.action(null_mut(), Action::Color(0xff0000));
-                assert_eq!(s.colors.iter().filter(|v| **v == 0xff0000).count(), 4);
+                assert_eq!(
+                    s.studio.frame().iter().filter(|v| **v == 0xff0000).count(),
+                    4
+                );
                 s.action(null_mut(), Action::Tab(1));
                 s.draw(92, 188, true);
                 s.draw(987, 467, false);
@@ -1436,5 +2606,98 @@ mod tests {
             });
             DeleteDC(dc);
         }
+    }
+}
+
+#[test]
+#[ignore = "render editor for visual review"]
+fn render_review() {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = W;
+        info.bmiHeader.biHeight = -H;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let mut ptr = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
+        assert!(!ptr.is_null());
+        let old = SelectObject(dc, bmp);
+        APP.with_borrow_mut(|s| {
+            s.welcome();
+            let big = CreateCompatibleDC(null_mut());
+            let large = CreateCompatibleBitmap(dc, W * 2, H * 2);
+            let previous = SelectObject(big, large);
+            s.status = "Offline design   ·   Example layout".into();
+            for i in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+                s.tab = i % 4;
+                if i == 7 {
+                    s.status = "Example profiles".into();
+                    for n in 1..=5 {
+                        s.slots.push(profiles::Summary {
+                            title: format!("Config {n}"),
+                            detail: "Settings 15   /   Secondary 3".into(),
+                            stored: profiles::StoredSlot {
+                                number: n,
+                                digest: [0; 32],
+                            },
+                        });
+                        let mut file = format!(
+                            "APC1610-GG-PRIMARY-v1\n1038:1610,4.16.8,{n},2026-01-02T03:04:05Z\n"
+                        );
+                        for id in preview::usages() {
+                            file.push_str(&format!("{id},50,46\n"));
+                        }
+                        s.links.push(preview::Snapshot::parse(file.as_bytes()));
+                    }
+                }
+                if i == 8 {
+                    s.motion = false;
+                    s.brush.mode = 1;
+                    s.layer = 1;
+                }
+                if i == 6 {
+                    s.keys.group(true);
+                    s.keys.target = 14;
+                    s.keys.assign(14);
+                    s.status = "Example key test".into();
+                    s.testing = true;
+                    s.held[26] = true;
+                    s.held[4] = true;
+                }
+                if i == 5 {
+                    s.tab = 0;
+                    s.motion = true;
+                    s.studio.effect[0] = 2;
+                    s.layer = 0;
+                }
+                if i == 4 {
+                    s.brush.mode = 3;
+                    s.brush.preset = 4;
+                    s.action(null_mut(), Action::Fill);
+                    s.action(null_mut(), Action::Group(1));
+                    s.layer = 1;
+                }
+                s.render(&Paint {
+                    dc: big,
+                    scale: 2.0,
+                });
+                reduce(dc, big, W * 2, H * 2);
+                GdiFlush();
+                let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), (W * H * 4) as usize);
+                let mut data = format!("P6\n{W} {H}\n255\n").into_bytes();
+                for px in bytes.chunks_exact(4) {
+                    data.extend([px[2], px[1], px[0]])
+                }
+                std::fs::write(format!("target/ui{i}.ppm"), data).unwrap();
+            }
+            SelectObject(big, previous);
+            DeleteObject(large);
+            DeleteDC(big);
+        });
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+        DeleteDC(dc);
     }
 }

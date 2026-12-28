@@ -59,13 +59,9 @@ pub fn layout() -> Vec<Key> {
         }
     };
     row(0, 0, "Esc", &[41], &[]);
-    row(
-        0,
-        8,
-        "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12",
-        &(58..=69).collect::<Vec<_>>(),
-        &[4, 4, 4, 6, 4, 4, 4, 6],
-    );
+    row(0, 8, "F1 F2 F3 F4", &[58, 59, 60, 61], &[]);
+    row(0, 26, "F5 F6 F7 F8", &[62, 63, 64, 65], &[]);
+    row(0, 44, "F9 F10 F11 F12", &[66, 67, 68, 69], &[]);
     row(0, 62, "Prt Scr Pause", &[70, 71, 72], &[]);
     row(0, 88, "▶", &[251], &[]);
     row(
@@ -231,3 +227,4 @@ fn firmware_only_accepts_dotted_replies() {
 pub mod actuation;
 pub mod preview;
 pub mod profiles;
+pub mod studio;
