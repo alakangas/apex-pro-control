@@ -388,3 +388,35 @@ fn physical_motion() {
     drop(tx);
     worker.join().unwrap().expect("Failed to release playback");
 }
+
+#[test]
+#[ignore = "Local library and physical Apex Pro required. Brief synthetic reaction playback."]
+fn physical_reactions() {
+    use std::{sync::mpsc, time::Duration};
+    let lib = scene::Library::parse(&std::fs::read("target/Scenes.apexrgb").unwrap()).unwrap();
+    let mut scene = studio::INITIAL;
+    scene.brightness = 18;
+    scene.scene.base = 9;
+    scene.scene.library = lib.id;
+    scene.scene.kind = 3;
+    let mut events = scene::Events::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || run(Request::Playback(rx)));
+    for i in 0..48 {
+        if i == 4 {
+            events.hit(i * 50, 4);
+        }
+        if i == 20 {
+            scene.scene.kind = 2;
+            events.hit(i * 50, 7);
+        }
+        if i == 36 {
+            scene.scene.kind = 1;
+            events.hit(i * 50, 26);
+        }
+        tx.send(scene.render(i * 50, &lib, &events)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(tx);
+    worker.join().unwrap().unwrap();
+}

@@ -1,0 +1,586 @@
+//! Host-side spatial lighting. No input collection or device access.
+use crate::{
+    Colors, layout,
+    studio::{PALETTES, mix},
+};
+use sha2::{Digest, Sha256};
+#[derive(Default)]
+pub struct Library {
+    pub entries: Vec<Recipe>,
+    pub id: [u8; 16],
+}
+pub struct Recipe {
+    pub name: String,
+    zones: Vec<Zone>,
+}
+struct Zone {
+    id: usize,
+    color: u32,
+    kind: u8,
+    alpha: u8,
+    tracks: Vec<Track>,
+}
+struct Track {
+    period: u16,
+    wave: i16,
+    distance: u16,
+    stops: Vec<(u8, u32)>,
+}
+fn blend(a: u32, b: u32, w: u32) -> u32 {
+    let mut c = 0;
+    for s in [0, 8, 16] {
+        let x = ((a >> s) & 255) as i32;
+        let y = ((b >> s) & 255) as i32;
+        c |= ((x + (y - x) * w as i32 / 255) as u32) << s;
+    }
+    c
+}
+fn take<const N: usize>(b: &mut &[u8]) -> Option<[u8; N]> {
+    b.split_off(..N)?.try_into().ok()
+}
+fn byte(b: &mut &[u8]) -> Option<u8> {
+    Some(take::<1>(b)?[0])
+}
+fn color(b: &mut &[u8]) -> Option<u32> {
+    let [r, g, v] = take(b)?;
+    Some(u32::from_be_bytes([0, r, g, v]))
+}
+impl Library {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 1024 * 1024 {
+            return None;
+        }
+        let mut b = bytes.strip_prefix(b"APCRGB01")?;
+        let [count, n] = take(&mut b)?;
+        if !(1..=64).contains(&count) || !(1..=106).contains(&n) {
+            return None;
+        }
+        let mut entries = Vec::new();
+        for _ in 0..count {
+            let len = byte(&mut b)? as usize;
+            if !(1..=48).contains(&len) {
+                return None;
+            }
+            let name = std::str::from_utf8(b.split_off(..len)?).ok()?;
+            if !name.bytes().all(|c| (32..127).contains(&c)) {
+                return None;
+            }
+            let mut zones = Vec::new();
+            let mut seen = [false; 256];
+            for _ in 0..n {
+                let id = byte(&mut b)? as usize;
+                if std::mem::replace(&mut seen[id], true) {
+                    return None;
+                }
+                let color0 = color(&mut b)?;
+                let kind = byte(&mut b)?;
+                if kind > 4 {
+                    return None;
+                }
+                let mut tracks = Vec::new();
+                let mut alpha = 255;
+                if (1..=3).contains(&kind) {
+                    alpha = byte(&mut b)?;
+                    for _ in 0..kind {
+                        let period = u16::from_le_bytes(take(&mut b)?);
+                        let wave = i16::from_le_bytes(take(&mut b)?);
+                        let distance = u16::from_le_bytes(take(&mut b)?);
+                        let size = byte(&mut b)?;
+                        if !(1..=64).contains(&size) {
+                            return None;
+                        }
+                        let mut stops = Vec::new();
+                        for _ in 0..size {
+                            stops.push((byte(&mut b)?, color(&mut b)?));
+                        }
+                        if stops[0].0 != 0 || !stops.is_sorted_by_key(|s| s.0) {
+                            return None;
+                        }
+                        tracks.push(Track {
+                            period,
+                            wave,
+                            distance,
+                            stops,
+                        });
+                    }
+                }
+                zones.push(Zone {
+                    id,
+                    color: color0,
+                    kind,
+                    alpha,
+                    tracks,
+                });
+            }
+            entries.push(Recipe {
+                name: name.into(),
+                zones,
+            });
+        }
+        if !b.is_empty() {
+            return None;
+        }
+        Some(Self {
+            entries,
+            id: Sha256::digest(bytes)[..16].try_into().ok()?,
+        })
+    }
+}
+impl Track {
+    fn at(&self, time: u64, scale: u8, reverse: bool) -> u32 {
+        let t = if self.period == 0 {
+            0
+        } else {
+            (time as u32 as f64 * (65536. / self.period as f64)) as i64
+        };
+        let k = if self.wave == 0 {
+            0
+        } else {
+            134217728 / self.wave as i64
+        };
+        let space = k * self.distance as i64 * 100 / scale.max(1) as i64;
+        let phase = (((if reverse { -t } else { t }) << 16) - space) as u32 >> 16;
+        let (mut pos, mut c) = self.stops[0];
+        for &(next, v) in &self.stops[1..] {
+            if phase < (next as u32) * 256 {
+                return blend(c, v, (phase - pos as u32 * 256) / (next - pos) as u32);
+            }
+            pos = next;
+            c = v;
+        }
+        c
+    }
+}
+impl Recipe {
+    fn render(&self, time: u64, scale: u8, reverse: bool, frame: &mut Colors) {
+        for z in &self.zones {
+            let sample = |i: usize| z.tracks[i].at(time, scale, reverse);
+            let mut c = z.color;
+            if !z.tracks.is_empty() {
+                let mut fg = sample(0);
+                let mut opacity = 255;
+                if z.kind >= 2 {
+                    let m = sample(1);
+                    opacity = m >> 16;
+                    let light = (m >> 8) & 255;
+                    if z.kind == 3 {
+                        fg = blend(sample(2), fg, opacity);
+                        opacity = 255;
+                    }
+                    if light != 255 {
+                        fg = ((((fg & 0xff00ff) * light) >> 8) & 0xff00ff)
+                            | ((((fg & 0xff00) * light) >> 8) & 0xff00);
+                    }
+                }
+                c = blend(c, fg, z.alpha as u32 * opacity / 255);
+            }
+            frame[z.id] = c;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scene {
+    pub library: [u8; 16],
+    pub base: u8,
+    pub idle: u8,
+    pub timeout: u8,
+    pub speed: u8,
+    pub scale: u8,
+    pub reverse: bool,
+    pub kind: u8,
+    pub tint: u32,
+    pub duration: u8,
+    pub repeat: u8,
+    pub strength: u8,
+    pub radius: u8,
+    pub mask: [[bool; 256]; 3],
+    pub stops: [u32; 5],
+    pub points: [u8; 5],
+    pub shape: u8,
+    pub origin: u8,
+    pub opacity: u8,
+}
+pub const DEFAULT: Scene = Scene {
+    library: [0; 16],
+    base: 0,
+    idle: 0,
+    timeout: 30,
+    speed: 100,
+    scale: 100,
+    reverse: false,
+    kind: 0,
+    tint: 0xffffff,
+    duration: 8,
+    repeat: 1,
+    strength: 100,
+    radius: 12,
+    mask: [[true; 256]; 3],
+    stops: [0x3423ba, 0x378dfb, 0x3cebc0, 0x973ee8, 0x3423ba],
+    points: [0, 25, 50, 75, 100],
+    shape: 0,
+    origin: 4,
+    opacity: 100,
+};
+pub const BUILTINS: [&str; 9] = [
+    "Painted layers",
+    "Lights off",
+    "Borealis",
+    "Embers",
+    "Lagoon",
+    "Dusk",
+    "Bloom",
+    "Activity",
+    "Custom gradient",
+];
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub at: u64,
+    pub id: usize,
+}
+#[derive(Default)]
+pub struct Events {
+    pub hits: Vec<Hit>,
+    pub last: u64,
+    pub idle: bool,
+}
+impl Events {
+    pub fn hit(&mut self, at: u64, id: usize) {
+        if id >= 256 {
+            return;
+        }
+        self.last = at;
+        self.idle = false;
+        self.hits.retain(|e| at.saturating_sub(e.at) < 12000);
+        if self.hits.len() >= 64 {
+            self.hits.remove(0);
+        }
+        self.hits.push(Hit { at, id });
+    }
+}
+impl Scene {
+    pub fn compatible(&self, lib: &Library) -> bool {
+        let id = self.base.max(self.idle) as usize;
+        id < BUILTINS.len() || (self.library == lib.id && id - BUILTINS.len() < lib.entries.len())
+    }
+    pub fn animated(&self) -> bool {
+        self.base != 0 || self.idle != 0 || self.kind != 0
+    }
+    pub fn encode(self, b: &mut Vec<u8>) {
+        b.extend(self.library);
+        b.extend([
+            self.base,
+            self.idle,
+            self.timeout,
+            self.speed,
+            self.scale,
+            self.reverse as u8,
+            self.kind,
+            self.duration,
+            self.repeat,
+            self.strength,
+            self.radius,
+        ]);
+        b.extend(self.tint.to_be_bytes());
+        for c in self.stops {
+            b.extend(c.to_be_bytes())
+        }
+        b.extend(self.points);
+        b.extend([self.shape, self.origin, self.opacity]);
+        for panel in self.mask {
+            for group in panel.as_chunks::<8>().0 {
+                b.push(
+                    group
+                        .iter()
+                        .enumerate()
+                        .fold(0, |v, (i, on)| v | ((*on as u8) << i)),
+                )
+            }
+        }
+    }
+    pub fn decode(b: &mut &[u8]) -> Option<Self> {
+        let library = take(b)?;
+        let [
+            base,
+            idle,
+            timeout,
+            speed,
+            scale,
+            rev,
+            kind,
+            duration,
+            repeat,
+            strength,
+            radius,
+        ] = take(b)?;
+        let tint = u32::from_be_bytes(take(b)?);
+        if base > 72
+            || idle > 72
+            || rev > 1
+            || kind > 4
+            || tint > 0xffffff
+            || strength > 100
+            || timeout == 0
+            || speed == 0
+            || scale == 0
+            || !(1..=30).contains(&duration)
+            || !(1..=4).contains(&repeat)
+            || radius == 0
+        {
+            return None;
+        }
+        let mut stops = [0; 5];
+        for c in &mut stops {
+            *c = u32::from_be_bytes(take(b)?);
+            if *c > 0xffffff {
+                return None;
+            }
+        }
+        let points = take::<5>(b)?;
+        let [shape, origin, opacity] = take(b)?;
+        if points[0] != 0
+            || points[4] != 100
+            || points.windows(2).any(|p| p[0] >= p[1])
+            || shape > 2
+            || opacity > 100
+            || !layout().iter().any(|k| k.id == origin as usize)
+        {
+            return None;
+        }
+        let mut mask = [[false; 256]; 3];
+        for panel in &mut mask {
+            let bits = take::<32>(b)?;
+            *panel = std::array::from_fn(|i| bits[i / 8] & (1 << (i % 8)) != 0);
+        }
+        Some(Self {
+            library,
+            base,
+            idle,
+            timeout,
+            speed,
+            scale,
+            reverse: rev == 1,
+            kind,
+            tint,
+            duration,
+            repeat,
+            strength,
+            radius,
+            mask,
+            stops,
+            points,
+            shape,
+            origin,
+            opacity,
+        })
+    }
+    pub fn sample(&self, p: f32) -> u32 {
+        for i in 1..5 {
+            if p <= self.points[i] as f32 {
+                return mix(
+                    self.stops[i - 1],
+                    self.stops[i],
+                    (p - self.points[i - 1] as f32) / (self.points[i] - self.points[i - 1]) as f32,
+                );
+            }
+        }
+        self.stops[4]
+    }
+    pub fn render(&self, lib: &Library, events: &Events, ms: u64, frame: &mut Colors) {
+        if !self.animated() {
+            return;
+        }
+        let idle = self.idle != 0
+            && (events.idle || ms.saturating_sub(events.last) >= self.timeout as u64 * 1000);
+        let index = if idle { self.idle } else { self.base };
+        let time = ms * self.speed as u64 / 100;
+        let mut bg = *frame;
+        let keys = layout();
+        let activity = index == 7
+            || index >= 9
+                && lib
+                    .entries
+                    .get((index - 9) as usize)
+                    .is_some_and(|r| r.zones.iter().any(|z| z.kind == 4));
+        if index == 1 {
+            bg.fill(0)
+        } else if (2..=6).contains(&index) {
+            let stops = PALETTES[index as usize - 1].1;
+            for k in &keys {
+                let phase = (time % 6000) as f32 / 6000.;
+                let x = (k.x * 2 + k.width) as f32 / 184. * 100. / self.scale.max(1) as f32;
+                let f = (x + if self.reverse { phase } else { -phase }).rem_euclid(1.) * 7.;
+                let i = f as usize % 7;
+                bg[k.id] = mix(stops[i], stops[(i + 1) % 7], f - i as f32);
+            }
+        } else if index == 8 {
+            if let Some(o) = keys.iter().find(|k| k.id == self.origin as usize) {
+                for k in &keys {
+                    let x = ((k.x - o.x) * 2 + k.width - o.width) as f32 / 8.;
+                    let y = ((k.y - o.y) * 2 + k.height - o.height) as f32 / 2.;
+                    let d = match self.shape {
+                        0 => x / 22.,
+                        1 => y / 6.,
+                        _ => x.hypot(y) / 12.,
+                    };
+                    let phase = (time % 6000) as f32 / 6000.;
+                    let p = (d * 100. / self.scale.max(1) as f32
+                        + if self.reverse { phase } else { -phase })
+                    .rem_euclid(1.);
+                    bg[k.id] = self.sample(p * 100.);
+                }
+            }
+        } else if index >= 9
+            && let Some(recipe) = lib.entries.get((index - 9) as usize)
+        {
+            recipe.render(time, self.scale, self.reverse, &mut bg);
+        }
+        if activity {
+            bg.fill(0x101833)
+        }
+        for k in &keys {
+            if self.mask[if idle { 2 } else { 0 }][k.id] {
+                frame[k.id] = mix(frame[k.id], bg[k.id], self.opacity as f32 / 100.)
+            }
+        }
+        if idle || (!activity && self.kind == 0) {
+            return;
+        }
+        let duration = self.duration as u64 * 100;
+        for e in &events.hits {
+            let Some(age) = ms.checked_sub(e.at) else {
+                continue;
+            };
+            if e.id >= 256 {
+                continue;
+            }
+            if activity && age < 1500 && self.mask[0][e.id] {
+                frame[e.id] = mix(frame[e.id], 0xff642f, 1. - age as f32 / 1500.);
+            }
+            if self.kind == 0 || age >= duration * self.repeat as u64 {
+                continue;
+            }
+            let Some(origin) = keys.iter().find(|k| k.id == e.id) else {
+                continue;
+            };
+            let t = (age % duration) as f32 / duration as f32;
+            for k in &keys {
+                if !self.mask[1][k.id] {
+                    continue;
+                }
+                let x = ((k.x - origin.x) * 2 + k.width - origin.width) as f32 / 8.;
+                let y = ((k.y - origin.y) * 2 + k.height - origin.height) as f32 / 2.;
+                let power = match self.kind {
+                    1 if k.id == e.id => 1. - t,
+                    2 if k.y == origin.y => {
+                        (1. - (x.abs() - t * self.radius as f32).abs() / 2.).max(0.) * (1. - t * t)
+                    }
+                    3 => {
+                        (1. - (x.hypot(y) - t * self.radius as f32).abs() / 2.).max(0.)
+                            * (1. - t * t)
+                    }
+                    4 => 1. - t,
+                    _ => 0.,
+                };
+                if power > 0. {
+                    frame[k.id] = mix(frame[k.id], self.tint, power * self.strength as f32 / 100.)
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn independent_masks_and_idle() {
+        let mut s = Scene {
+            base: 1,
+            idle: 1,
+            kind: 4,
+            ..DEFAULT
+        };
+        for m in &mut s.mask {
+            m.fill(false)
+        }
+        s.mask[0][4] = true;
+        s.mask[1][7] = true;
+        s.mask[2][8] = true;
+        let mut events = Events::default();
+        events.hit(12, 4);
+        let mut frame = [123; 256];
+        s.render(&Library::default(), &events, 12, &mut frame);
+        assert_eq!([frame[4], frame[7], frame[8]], [0, 0xffffff, 123]);
+        let mut frame = [123; 256];
+        s.render(&Library::default(), &events, 30012, &mut frame);
+        assert_eq!([frame[4], frame[7], frame[8]], [123, 123, 0]);
+        for i in 0..100 {
+            events.hit(31000 + i, 4)
+        }
+        assert_eq!(events.hits.len(), 64);
+    }
+    #[test]
+    fn library_bounds() {
+        let mut data = b"APCRGB01".to_vec();
+        data.extend([1, 1, 1, b'A', 4, 0, 0, 0, 0]);
+        let lib = Library::parse(&data).unwrap();
+        for n in 0..data.len() {
+            assert!(Library::parse(&data[..n]).is_none());
+        }
+        let mut s = Scene { base: 8, ..DEFAULT };
+        assert!(s.compatible(&Library::default()));
+        s.base = 9;
+        assert!(!s.compatible(&lib));
+        s.library = lib.id;
+        assert!(s.compatible(&lib));
+        s.idle = 10;
+        assert!(!s.compatible(&lib));
+    }
+    #[test]
+    fn decay() {
+        let mut s = Scene { kind: 1, ..DEFAULT };
+        let mut e = Events::default();
+        e.hit(10, 4);
+        let draw = |s: Scene, t| {
+            let mut f = [0; 256];
+            s.render(&Library::default(), &e, t, &mut f);
+            f
+        };
+        assert_eq!(draw(s, 10)[4], 0xffffff);
+        assert_eq!(draw(s, 810)[4], 0);
+        s.kind = 3;
+        assert_ne!(draw(s, 80)[22], 0);
+        s.mask[1][22] = false;
+        assert_eq!(draw(s, 80)[22], 0);
+    }
+    #[test]
+    #[ignore = "local scene reference files"]
+    fn scene_reference() {
+        let bytes = std::fs::read("target/Scenes.apexrgb").unwrap();
+        let lib = Library::parse(&bytes).unwrap();
+        assert_eq!(lib.entries.len(), 27);
+        let s = Scene {
+            base: 35,
+            idle: 9,
+            library: lib.id,
+            ..DEFAULT
+        };
+        assert!(s.compatible(&lib));
+        let mut out: Vec<u8> = vec![];
+        for r in lib.entries {
+            for t in [0, 137, 721, 2354, 9876] {
+                let mut f = [0; 256];
+                r.render(t, 100, false, &mut f);
+                for z in &r.zones {
+                    out.extend(&f[z.id].to_be_bytes()[1..]);
+                }
+            }
+        }
+        let reference = std::fs::read("target/oracle.bin").unwrap();
+        assert_eq!(out.len(), reference.len());
+        assert_eq!(
+            out.iter().zip(reference).filter(|(a, b)| **a != *b).count(),
+            0
+        );
+    }
+}

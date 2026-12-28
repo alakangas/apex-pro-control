@@ -3,6 +3,7 @@ use crate::{Colors, layout, load_design};
 pub const CLEAR: u32 = 0x1000000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Studio {
+    pub scene: crate::scene::Scene,
     pub layers: [Colors; 3],
     pub opacity: [u8; 3],
     pub visible: [bool; 3],
@@ -12,6 +13,7 @@ pub struct Studio {
     pub reverse: [bool; 3],
 }
 pub const INITIAL: Studio = Studio {
+    scene: crate::scene::DEFAULT,
     layers: [[0x60baff; 256], [CLEAR; 256], [CLEAR; 256]],
     opacity: [100; 3],
     visible: [true; 3],
@@ -137,9 +139,21 @@ impl Studio {
         self.at(0)
     }
     pub fn animated(&self) -> bool {
-        (0..3).any(|i| self.visible[i] && self.effect[i] != 0)
+        self.scene.animated() || (0..3).any(|i| self.visible[i] && self.effect[i] != 0)
     }
     pub fn at(&self, ms: u64) -> Colors {
+        self.render(
+            ms,
+            &crate::scene::Library::default(),
+            &crate::scene::Events::default(),
+        )
+    }
+    pub fn render(
+        &self,
+        ms: u64,
+        library: &crate::scene::Library,
+        events: &crate::scene::Events,
+    ) -> Colors {
         let mut frame = [0; 256];
         for k in layout() {
             let id = k.id;
@@ -170,12 +184,19 @@ impl Studio {
                     c = mix(c, v, alpha * self.opacity[i] as f32 / 100.)
                 }
             }
-            frame[id] = mix(0, c, self.brightness as f32 / 100.);
+            frame[id] = c;
+        }
+        self.scene.render(library, events, ms, &mut frame);
+        if self.brightness != 100 {
+            for c in &mut frame {
+                *c = mix(0, *c, self.brightness as f32 / 100.);
+            }
         }
         frame
     }
     pub fn encode(&self, oled: &[u8; 640]) -> Vec<u8> {
-        let mut b = b"APC1610v2".to_vec();
+        let mut b = b"APC1610v3".to_vec();
+        self.scene.encode(&mut b);
         b.push(self.brightness);
         for i in 0..3 {
             b.extend([
@@ -198,7 +219,13 @@ impl Studio {
             s.layers[0] = colors;
             return Some((s, pixels));
         }
-        let mut b = bytes.strip_prefix(b"APC1610v2")?.iter().copied();
+        let body = if let Some(mut tail) = bytes.strip_prefix(b"APC1610v3") {
+            s.scene = crate::scene::Scene::decode(&mut tail)?;
+            tail
+        } else {
+            bytes.strip_prefix(b"APC1610v2")?
+        };
+        let mut b = body.iter().copied();
         s.brightness = b.next()?;
         if s.brightness > 100 {
             return None;
@@ -237,6 +264,22 @@ impl Studio {
 mod tests {
     use super::*;
     #[test]
+    fn scene_round_trip() {
+        let mut st = INITIAL;
+        st.scene.kind = 3;
+        st.scene.mask[1][4] = false;
+        st.scene.points[2] = 63;
+        st.scene.base = 8;
+        let bytes = st.encode(&[77; 640]);
+        assert_eq!(Studio::decode(&bytes), Some((st, [77; 640])));
+        let mut old = b"APC1610v2".to_vec();
+        old.extend_from_slice(&bytes[bytes.len() - (1 + 3 * (5 + 1024) + 640)..]);
+        assert_eq!(Studio::decode(&old), Some((INITIAL, [77; 640])));
+        for n in [0, 12, 134, bytes.len() - 1] {
+            assert!(Studio::decode(&bytes[..n]).is_none());
+        }
+    }
+    #[test]
     fn stack() {
         let mut s = INITIAL;
         s.layers[0][4] = 0xff0000;
@@ -251,7 +294,7 @@ mod tests {
         let mut bytes = s.encode(&[5; 640]);
         assert_eq!(Studio::decode(&bytes), Some((s, [5; 640])));
         assert!(Studio::decode(&bytes[1..]).is_none());
-        bytes[9] = 101;
+        bytes[9 + 16 + 9] = 101;
         assert!(Studio::decode(&bytes).is_none());
         assert_eq!(
             Studio::decode(&crate::design(&[9; 256], &[0; 640]))

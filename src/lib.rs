@@ -227,4 +227,5 @@ fn firmware_only_accepts_dotted_replies() {
 pub mod actuation;
 pub mod preview;
 pub mod profiles;
+pub mod scene;
 pub mod studio;

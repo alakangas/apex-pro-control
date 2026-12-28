@@ -8,15 +8,32 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it locally, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
-Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Version 1 designs open as a base layer. Older applications cannot read version 2 designs.
+Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Version 1 and 2 designs still open. New designs use version 3 and require preview 5 or later.
 
 **Motion effects** animates a layer with a 1–16 second cycle. Try breathing, horizontal or vertical sweeps and radial ripples. Preview, pause or step by 0.1 seconds locally. **Apply one frame** sends a still. **Play on keyboard** starts a temporary session targeting 20 frames per second. During playback committed colour edits go live. Stop playback before opening files or making other device changes. Stopping, leaving Lighting or closing the app requests a return to onboard RGB. Reconnect USB if interrupted. [Motion controls](docs/motion.png)
 
 **Ctrl+S** saves, **Ctrl+O** opens and **Ctrl+Z** undoes. **Ctrl+Y** redoes display edits. **Ctrl+A** selects all lighting keys.
 
+## Scenes & reactions
+
+![Reactive lighting controls](docs/reactive.png)
+
+Open **Lighting → Scenes & reactions**. Choose a Base, then select **Reactive → Ripple** and press a key. Click the layout to try a simulated event. **Preview** animates locally. **Play on keyboard** starts temporary USB output with GG and other controllers closed.
+
+- **Base** combines a spatial recipe with the painted design. Use Painted layers to return to the manual layout.
+- **Reactive** offers per-key Fade, row Line, radial Ripple and whole-area Flash. Set colour, duration, repetitions, travel range and strength. Flash can affect many keys at once.
+- **Idle** switches after a configurable wait. Preview idle forces that state until a press. The timer tracks keyboard activity observed during playback.
+- **Gradient** edits a custom Base. Choose a shape, choose one of five swatches and use Colour. The three inner stops can move. Select one key as the origin. Opacity, speed, scale and reverse are shared by Base and Idle. [Gradient controls](docs/gradient.png)
+
+Each of Base, Reactive and Idle has its own affected keys. Select keys above, then press **Use selected keys** in the appropriate panel. The reaction mask limits which LEDs respond. A press outside that set can still launch a wave.
+
+By default, reactions use Windows key events in the focused window. For games, click **Focused window only** to opt into **Apex in background**, then start keyboard playback. Windows Raw Input supplies keyboard events during that session. The app checks for USB 1038:1610 before mapping a position. It keeps short-lived effect events in memory without translating them to text or saving them. Stop playback to unregister. Leaving Lighting clears the opt-in. The activity heatmap represents presses. Continuous analog displacement remains unavailable.
+
+The public build includes original scenes. [Private scene libraries and compatibility](docs/scenes.md) explains the optional offline importer and reference tests.
+
 ## Live key test
 
-In Actuation choose **Test keys**. Held positions light up in amber. Release the key to clear it. Esc, switching tabs or leaving the window ends the test. This uses focused Windows key events from any keyboard, without a hook or recorded history. OS shortcuts, remaps, AltGr and the SteelSeries key can affect which events Windows delivers. Distances are cached or staged values. Continuous analog switch travel is still unverified. [Example with two simulated presses](docs/key-test.png)
+In Actuation choose **Test keys**. Held positions light up in amber. A two-second timeline shows the three most recent or held switches and their hold times in milliseconds. Esc, switching tabs or leaving the window ends the test. This uses focused Windows key events from any keyboard, without a global hook or saved history. OS shortcuts, remaps, AltGr and the SteelSeries key can affect which events Windows delivers. Distances are cached or staged values. Continuous analog switch travel is still unverified. [Example with two simulated presses](docs/key-test.png)
 
 ## Linked profiles
 

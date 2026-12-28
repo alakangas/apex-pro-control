@@ -7,6 +7,7 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::Instant,
 };
+use windows_sys::Win32::UI::Input::*;
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -56,6 +57,20 @@ enum Action {
     Redo,
     Test,
     Motion,
+    Scenes(bool),
+    Panel(usize),
+    Recipe(bool),
+    React(u8),
+    Tint(u32),
+    Knob(usize, i8),
+    Scope(bool),
+    TryHit,
+    IdleTest,
+    Flip,
+    Background,
+    Shape(u8),
+    Point(usize),
+    SetOrigin,
     Effect(u8),
     Period(i8),
     Reverse,
@@ -83,6 +98,15 @@ struct App {
     sending_preview: bool,
     tracking: bool,
     tab: usize,
+    gradient_stop: usize,
+    scenes: bool,
+    panel: usize,
+    library: scene::Library,
+    events: scene::Events,
+    background: bool,
+    test_clock: Option<Instant>,
+    since: [u64; 256],
+    released: [u64; 256],
     motion: bool,
     playing: Option<Instant>,
     elapsed: u64,
@@ -118,7 +142,8 @@ thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
         keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
-        motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
+        gradient_stop:1,scenes:false,panel:0,library:scene::Library{entries:Vec::new(),id:[0;16]},events:scene::Events{hits:Vec::new(),last:0,idle:false},background:false,
+        test_clock:None,since:[0;256],released:[0;256],motion:false,playing:None,elapsed:0,stream:None,stopping:false,saved:studio::INITIAL,saved_pixels:[0;640],saved_keys:actuation::Draft::EMPTY,studio:studio::INITIAL,brush:studio::Brush{mode:0,stops:[MINT,0x9664ff],direction:0,preset:0},
         layer:0,stop:0,level:None,drag:None,hover:None,testing:false,held:[false;256],redo:Vec::new(),
         selected: [true; 256],
         pixels: [0; 640],
@@ -232,12 +257,17 @@ impl Paint {
         }
     }
 }
+mod effects;
+use effects::*;
 impl App {
     fn button(&mut self, p: &Paint, a: Area, title: &str, action: Action, active: bool) {
         let hot = self.hover == Some(action);
         let subtle = matches!(
             action,
             Action::Group(_)
+                | Action::Scenes(_)
+                | Action::Panel(_)
+                | Action::React(_)
                 | Action::Mode(_)
                 | Action::Effect(_)
                 | Action::Direction(_)
@@ -328,6 +358,23 @@ impl App {
         );
         self.controls.push((a, action))
     }
+    fn frame(&self, studio: &studio::Studio) -> Colors {
+        studio.render(self.time(), &self.library, &self.events)
+    }
+    fn load_library(&mut self) {
+        use std::io::Read;
+        let Ok(path) = std::env::current_exe() else {
+            return;
+        };
+        if let Ok(file) = std::fs::File::open(path.with_file_name("Scenes.apexrgb")) {
+            let mut bytes = Vec::new();
+            if file.take(1048577).read_to_end(&mut bytes).is_ok()
+                && let Some(lib) = scene::Library::parse(&bytes)
+            {
+                self.library = lib;
+            }
+        }
+    }
     fn welcome(&mut self) {
         self.brush.mode = 3;
         self.brush.preset = 1;
@@ -364,6 +411,22 @@ impl App {
         }
         p.label((815, 12, 175, 42), "2019    ·    Nordic ISO", 14, DIM, true);
         self.button(p, (1002, 14, 42, 40), "Refresh", Action::Refresh, false);
+        if self.tab == 0 {
+            self.button(
+                p,
+                (460, 81, 138, 35),
+                "Paint layers",
+                Action::Scenes(false),
+                !self.scenes,
+            );
+            self.button(
+                p,
+                (604, 81, 165, 35),
+                "Scenes & reactions",
+                Action::Scenes(true),
+                self.scenes,
+            );
+        }
         let dirty = if self.tab == 2 {
             self.keys.draft != self.saved_keys
         } else {
@@ -401,12 +464,14 @@ impl App {
         }
         p.fill((36, 691, 1008, 1), 0x2a2d37, 0);
         let hint=match self.hover {
+            Some(Action::Background)=>Some("Opt in to Apex Pro presses outside this window during USB playback. No text or input history is saved.".into()),
+            Some(Action::React(_))=>Some("Fade lights one key, Line follows its row, Ripple spreads outward and Flash lights the whole area.".into()),
             Some(Action::Undo)=>Some("Undo the last display edit    Ctrl+Z".into()),
             Some(Action::Redo)=>Some("Redo the display edit    Ctrl+Y".into()),
             Some(Action::Refresh)=>Some("Refresh the USB connection".into()),
             Some(Action::Same)=>Some("Select all keys matching the selected colour.".into()),
             Some(Action::Visibility(i))=>Some(if self.studio.visible[i]{"Hide this layer"}else{"Show this layer"}.into()),
-            Some(Action::Key(id)) if self.tab==0=>layout().iter().find(|k|k.id==id).map(|k|format!("{}   ·   #{:06X}   ·   Right-click to sample the final colour",k.label,self.studio.at(self.time())[id])),
+            Some(Action::Key(id)) if self.tab==0=>layout().iter().find(|k|k.id==id).map(|k|format!("{}   ·   #{:06X}   ·   Right-click to sample the final colour",k.label,self.frame(&self.studio)[id])),
             Some(Action::Color(_)|Action::Preset(_)|Action::Direction(_))=>Some("Click to fill the selection in this layer. Ctrl+Z undoes a fill.".into()),
             Some(Action::Mode(_))=>Some("Previewing this brush. Choose a colour or use Fill selection to keep it.".into()),
             Some(Action::Fill)=>Some("Previewing the fill. Click to keep it in this layer.".into()),
@@ -439,7 +504,12 @@ impl App {
     fn pause(&mut self, h: HWND) {
         self.elapsed = self.time();
         self.playing = None;
+        self.held.fill(false);
+        if self.stream.is_some() {
+            self.events.hits.clear();
+        }
         if self.stream.take().is_some() {
+            self.input_mode(h);
             if let Some((t, _)) = &mut self.job {
                 *t = Instant::now();
             }
@@ -577,7 +647,7 @@ impl App {
         ) {
             brush.paint(&mut preview.layers[self.layer], &self.selected)
         }
-        let frame = preview.at(self.time());
+        let frame = self.frame(&preview);
         let all = count == keys.len();
         for k in keys {
             let x = 80 + k.x * 10;
@@ -631,6 +701,10 @@ impl App {
             ] {
                 p.fill(rect, MINT, 0)
             }
+        }
+        if self.scenes {
+            self.scene_editor(p);
+            return;
         }
         for area in [
             (36, 430, 245, 197),
@@ -1047,6 +1121,22 @@ impl App {
                 if selected || down { BG } else { INK },
                 true,
             );
+            if self.testing
+                && (down
+                    || self.released[k.id] != 0
+                        && self.test_ms().saturating_sub(self.released[k.id]) < 600)
+            {
+                let length = if down {
+                    self.test_ms().saturating_sub(self.since[k.id]).min(1000)
+                } else {
+                    1000 - self.test_ms().saturating_sub(self.released[k.id]) * 1000 / 600
+                };
+                p.fill(
+                    (x + 3, y + h - 5, ((w - 6) as u64 * length / 1000) as i32, 3),
+                    if down { BG } else { 0xffcf78 },
+                    3,
+                );
+            }
             let lower = value
                 .or(cached)
                 .map(|v| format!("{}.{}", v / 10, v % 10))
@@ -1113,16 +1203,13 @@ impl App {
             Action::Test,
             self.testing,
         );
-        let caption = if self.testing {
-            format!(
-                "{} held   ·   Press keys to test. Esc exits.",
-                self.held.iter().filter(|v| **v).count()
-            )
-        } else {
-            "Live key test".to_string()
-        };
-        p.label((247, 590, 775, 34), &caption, 18, INK, false);
-        p.label((247,626,775,30),"Windows press and release events from any keyboard. Values above are settings, not measured travel.",15,DIM,false);
+        if self.testing {
+            self.live_test(p);
+            p.label((36,527,980,38),"Amber keys are down. Numbers are configured distances. Bars show hold time, not analog travel.",16,DIM,false);
+            return;
+        }
+        p.label((247, 590, 775, 34), "Live key test", 18, INK, false);
+        p.label((247,626,775,30),"Shows hold times from Windows input. The keyboard does not report verified analog travel here.",15,DIM,false);
         self.button(
             p,
             (36, 527, 164, 37),
@@ -1261,6 +1348,8 @@ impl App {
             _ => {
                 self.stopping = false;
                 self.stream = None;
+                self.events.hits.clear();
+                self.input_mode(h);
                 self.status = "USB did not respond. Check the keyboard and restart the app.".into();
                 unsafe {
                     KillTimer(h, 1);
@@ -1270,6 +1359,8 @@ impl App {
         }
         if self.stream.is_some() {
             self.stream = None;
+            self.events.hits.clear();
+            self.input_mode(h);
             self.pause(h);
         }
         self.stopping = false;
@@ -1298,8 +1389,12 @@ impl App {
                     self.pause(h);
                 }
                 self.held.fill(false);
-                self.testing = false;
+                self.stop_test(h);
                 self.hover = None;
+                if self.tab == 0 && t != 0 {
+                    self.events.hits.clear();
+                    self.background = false;
+                }
                 self.tab = t;
                 self.focus = None;
                 self.drawing = None
@@ -1385,6 +1480,10 @@ impl App {
             },
             Action::KeyUndo => self.keys.undo(),
             Action::Key(id) => {
+                if self.scenes && (self.panel == 1 || self.studio.scene.base == 7) {
+                    self.play(h);
+                    self.events.hit(self.time(), id);
+                }
                 if unsafe { GetKeyState(17) } < 0 {
                     self.selected[id] = !self.selected[id]
                 } else {
@@ -1406,6 +1505,137 @@ impl App {
                     }
                 }
             }
+            Action::Scenes(v) => {
+                self.scenes = v;
+                if !v && self.studio.scene.base != 0 {
+                    self.status="A scene covers painted keys. Choose Painted layers in Base to see the underlying design.".into();
+                }
+                self.focus = None;
+            }
+            Action::Panel(i) => {
+                if i != 2 {
+                    self.events.idle = false;
+                    self.events.last = self.time();
+                }
+                self.panel = i;
+                self.focus = None;
+            }
+            Action::Recipe(idle) => unsafe {
+                PostMessageW(h, WM_APP + 6, idle as usize, 0);
+            },
+            Action::Scope(all) => {
+                if !all && !layout().iter().any(|k| self.selected[k.id]) {
+                    self.status = "Select keys first.".into();
+                    return;
+                }
+                self.checkpoint();
+                self.studio.scene.mask[if self.panel == 3 { 0 } else { self.panel }] =
+                    if all { [true; 256] } else { self.selected };
+            }
+            Action::Point(i) => {
+                self.gradient_stop = i;
+            }
+            Action::Shape(i) => {
+                self.checkpoint();
+                self.studio.scene.shape = i;
+                self.studio.scene.base = 8;
+                self.play(h);
+            }
+            Action::SetOrigin => {
+                let mut selected = layout().into_iter().filter(|k| self.selected[k.id]);
+                let Some(k) = selected.next() else { return };
+                if selected.next().is_some() {
+                    self.status = "Select one key as the gradient origin.".into();
+                    return;
+                }
+                self.checkpoint();
+                self.studio.scene.origin = k.id as u8;
+                self.studio.scene.base = 8;
+                self.play(h);
+            }
+            Action::Flip => {
+                self.checkpoint();
+                self.studio.scene.reverse ^= true;
+            }
+            Action::Knob(i, d) => {
+                self.checkpoint();
+                let a = &mut self.studio.scene;
+                let j = self.gradient_stop;
+                if i == 7 {
+                    if j > 0 && j < 4 {
+                        a.points[j] = a.points[j]
+                            .saturating_add_signed(d)
+                            .clamp(a.points[j - 1] + 1, a.points[j + 1] - 1);
+                    }
+                    return;
+                }
+                let (v, step, min, max) = match i {
+                    8 => (&mut a.opacity, 5, 0, 100),
+                    0 => (&mut a.speed, 25, 25, 250),
+                    1 => (&mut a.scale, 25, 25, 250),
+                    2 => (&mut a.duration, 1, 1, 30),
+                    3 => (&mut a.repeat, 1, 1, 4),
+                    4 => (&mut a.radius, 1, 1, 24),
+                    5 => (&mut a.strength, 5, 0, 100),
+                    _ => (&mut a.timeout, 5, 5, 240),
+                };
+                *v = v.saturating_add_signed(d * step).clamp(min, max);
+            }
+            Action::IdleTest => {
+                if self.studio.scene.idle == 0 {
+                    self.status = "Choose an idle scene first.".into();
+                    return;
+                }
+                self.events.idle = !self.events.idle;
+                self.events.last = self.time();
+                self.play(h);
+            }
+            Action::Background => {
+                self.background = !self.background;
+                self.status = if self.background {
+                    "Only during USB playback, use Apex Pro presses outside this window. No text is saved.".into()
+                } else {
+                    "React only while this window is focused.".into()
+                };
+                if self.stream.is_some() {
+                    self.input_mode(h);
+                }
+            }
+            Action::React(i) => {
+                self.checkpoint();
+                self.studio.scene.kind = i;
+                self.events.hits.clear();
+                if i != 0 {
+                    self.action(h, Action::TryHit)
+                }
+            }
+            Action::Tint(c) => {
+                self.checkpoint();
+                if self.panel == 3 {
+                    self.studio.scene.stops[self.gradient_stop] = c;
+                    self.studio.scene.base = 8;
+                    self.play(h);
+                    return;
+                }
+                self.studio.scene.tint = c;
+                self.action(h, Action::TryHit);
+            }
+            Action::TryHit => {
+                if self.studio.scene.kind == 0 && self.studio.scene.base != 7 {
+                    self.status =
+                        "Choose Fade, Line, Ripple or Flash under Reactive to test a press.".into();
+                }
+                self.play(h);
+                let id = if self.selected[10] {
+                    10
+                } else {
+                    layout()
+                        .into_iter()
+                        .find(|k| self.selected[k.id])
+                        .map_or(10, |k| k.id)
+                };
+                self.events.hit(self.time(), id);
+            }
             Action::Motion => {
                 self.motion = !self.motion;
                 self.focus = None;
@@ -1418,13 +1648,16 @@ impl App {
                 }
             }
             Action::Restart => {
+                self.events = scene::Events::default();
                 self.elapsed = 0;
                 if self.playing.is_some() {
                     self.playing = Some(Instant::now())
                 }
             }
             Action::StepTime => {
-                self.pause(h);
+                if self.playing.is_some() {
+                    self.pause(h);
+                }
                 self.elapsed += 100;
             }
             Action::Effect(i) => {
@@ -1470,10 +1703,11 @@ impl App {
                     self.status =
                         "Playback requested. Edits go live until you stop or leave Lighting."
                             .into();
+                    self.input_mode(h);
                 }
             }
             Action::Same => {
-                let frame = self.studio.at(self.time());
+                let frame = self.frame(&self.studio);
                 let mut selected = layout()
                     .into_iter()
                     .filter(|k| self.selected[k.id])
@@ -1490,7 +1724,17 @@ impl App {
                 self.selected = frame.map(|v| v == c);
             }
             Action::Test => {
-                self.testing = !self.testing;
+                if self.testing {
+                    self.stop_test(h)
+                } else {
+                    self.testing = true;
+                    self.since.fill(0);
+                    self.released.fill(0);
+                    self.test_clock = Some(Instant::now());
+                    unsafe {
+                        SetTimer(h, 4, 50, None);
+                    }
+                }
                 self.held.fill(false);
                 self.focus = None;
             }
@@ -1574,7 +1818,7 @@ impl App {
             Action::Apply => self.submit(
                 h,
                 Request::Feature(Box::new(if self.tab == 0 {
-                    rgb(&self.studio.at(self.time()))
+                    rgb(&self.frame(&self.studio))
                 } else {
                     oled(&self.pixels)
                 })),
@@ -1592,6 +1836,32 @@ impl App {
 // Set 1 make codes carried by focused Win32 key messages, including the E0 flag.
 fn scan_key(code: usize) -> Option<usize> {
     Some(match code {
+        1 => 41,
+        59..=68 => code - 1,
+        87 | 88 => code - 19,
+        0x137 => 70,
+        70 => 71,
+        0x152 => 73,
+        0x147 => 74,
+        0x149 => 75,
+        0x153 => 76,
+        0x14f => 77,
+        0x151 => 78,
+        0x14d => 79,
+        0x14b => 80,
+        0x150 => 81,
+        0x148 => 82,
+        69 => 83,
+        0x135 => 84,
+        55 => 85,
+        74 => 86,
+        78 => 87,
+        0x11c => 88,
+        79..=81 => code + 10,
+        75..=77 => code + 17,
+        71..=73 => code + 24,
+        82 => 98,
+        83 => 99,
         2..=11 => code + 28,
         12 => 45,
         13 => 46,
@@ -1650,6 +1920,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         }
         WM_CREATE => APP.with_borrow_mut(|s| {
             s.welcome();
+            s.load_library();
             s.submit(h, Request::Detect)
         }),
         WM_PAINT => {
@@ -1702,6 +1973,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             );
         }
         WM_ERASEBKGND => return 1,
+        WM_TIMER if wp == 4 => (),
         WM_TIMER if wp == 3 => {
             if !APP.with_borrow(|s| s.stopping) {
                 KillTimer(h, 3);
@@ -1710,8 +1982,14 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             return 0;
         }
         WM_TIMER if wp == 2 => APP.with_borrow_mut(|s| {
+            let time = s.time();
+            let lifetime =
+                (s.studio.scene.duration as u64 * 100 * s.studio.scene.repeat as u64).max(1500);
+            s.events
+                .hits
+                .retain(|e| time.saturating_sub(e.at) < lifetime);
             if let Some(tx) = &s.stream {
-                let _ = tx.try_send(s.studio.at(s.time()));
+                let _ = tx.try_send(s.frame(&s.studio));
             }
         }),
         WM_TIMER => {
@@ -1720,6 +1998,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 return 0;
             }
         }
+        n if n == WM_APP + 6 => recipe_menu(h, wp != 0),
         n if n == WM_APP + 1 => file_dialog(h, wp != 0),
         n if n == WM_APP + 2 => bitmap_dialog(h),
         n if n == WM_APP + 3 => import_base(h, None),
@@ -1743,20 +2022,40 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 hwndOwner: h,
                 lpCustColors: colors.as_mut_ptr(),
                 Flags: CC_FULLOPEN | CC_RGBINIT,
-                rgbResult: APP.with_borrow(|s| bgr(s.brush.stops[s.stop])),
+                rgbResult: APP.with_borrow(|s| {
+                    bgr(if s.scenes {
+                        if s.panel == 3 {
+                            s.studio.scene.stops[s.gradient_stop]
+                        } else {
+                            s.studio.scene.tint
+                        }
+                    } else {
+                        s.brush.stops[s.stop]
+                    })
+                }),
                 ..Default::default()
             };
             if ChooseColorW(&mut cc) != 0 {
                 APP.with_borrow_mut(|s| {
                     s.custom = colors;
-                    s.action(h, Action::Color(bgr(cc.rgbResult)))
+                    s.action(
+                        h,
+                        if s.scenes {
+                            Action::Tint(bgr(cc.rgbResult))
+                        } else {
+                            Action::Color(bgr(cc.rgbResult))
+                        },
+                    )
                 })
             }
         }
         0x02a3 => APP.with_borrow_mut(|s| s.hover = None),
         WM_KILLFOCUS => APP.with_borrow_mut(|s| {
-            s.testing = false;
-            s.held.fill(false);
+            if s.testing {
+                s.stop_test(h);
+            } else if !s.background || s.stream.is_none() {
+                s.held.fill(false);
+            }
             s.hover = None;
         }),
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP if APP.with_borrow(|s| s.testing) => {
@@ -1765,12 +2064,58 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             }
             APP.with_borrow_mut(|s| {
                 if wp == 27 {
-                    s.testing = false;
-                    s.held.fill(false)
-                } else if let Some(id) = scan_key(((lp >> 16) & 511) as usize) {
-                    s.held[id] = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    s.stop_test(h)
+                } else if let Some(id) =
+                    scan_key(((lp >> 16) & 511) as usize).filter(|id| actuation::adjustable(*id))
+                {
+                    let down = matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    let now = s.test_ms();
+                    if down && !s.held[id] {
+                        s.since[id] = now;
+                        s.released[id] = 0;
+                    }
+                    if !down && s.held[id] {
+                        s.released[id] = now;
+                    }
+                    s.held[id] = down;
                 }
             })
+        }
+        WM_INPUT => {
+            if APP.with_borrow(|s| s.background && s.stream.is_some())
+                && let Some((id, down)) = board_input(lp)
+            {
+                APP.with_borrow_mut(|s| s.trigger(id, down));
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        }
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP
+            if APP.with_borrow(|s| {
+                s.tab == 0 && s.playing.is_some() && s.studio.scene.animated()
+            }) =>
+        {
+            if wp == 0x73 && msg == WM_SYSKEYDOWN {
+                return DefWindowProcW(h, msg, wp, lp);
+            }
+            APP.with_borrow_mut(|s| {
+                if (!s.background || s.stream.is_none())
+                    && let Some(id) = scan_key(((lp >> 16) & 511) as usize)
+                {
+                    s.trigger(id, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN));
+                }
+                if msg == WM_KEYDOWN && wp == 27 {
+                    s.pause(h);
+                }
+                if msg == WM_KEYDOWN && GetKeyState(17) < 0 && lp & (1 << 30) == 0 {
+                    match wp {
+                        90 => s.undo(),
+                        89 => s.action(h, Action::Redo),
+                        83 | 79 => s.action(h, Action::File(wp == 83)),
+                        65 => s.action(h, Action::Group(0)),
+                        _ => (),
+                    }
+                }
+            });
         }
         WM_KEYDOWN => APP.with_borrow_mut(|s| {
             let n = s.controls.len();
@@ -1819,7 +2164,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
                 if s.brush.mode == 3 {
                     s.brush.mode = 0;
                 }
-                s.brush.stops[s.stop] = s.studio.at(s.time())[*id];
+                s.brush.stops[s.stop] = s.frame(&s.studio)[*id];
             }
         }),
         WM_LBUTTONDOWN | WM_MOUSEMOVE => {
@@ -2152,7 +2497,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
         } else {
             use std::io::Read;
             let mut bytes = Vec::new();
-            match std::fs::File::open(path).and_then(|f| f.take(4097).read_to_end(&mut bytes)) {
+            match std::fs::File::open(path).and_then(|f| f.take(8193).read_to_end(&mut bytes)) {
                 Ok(_) if keys => match actuation::Draft::decode(&bytes) {
                     Some(draft) => {
                         s.saved_keys = draft.clone();
@@ -2162,7 +2507,13 @@ unsafe fn file_dialog(h: HWND, save: bool) {
                     None => "Invalid actuation draft.".into(),
                 },
                 Ok(_) => match studio::Studio::decode(&bytes) {
+                    Some((c, _)) if !c.scene.compatible(&s.library) => {
+                        "Missing or changed Scenes.apexrgb library. Design unchanged.".into()
+                    }
                     Some((c, p)) => {
+                        s.events = scene::Events::default();
+                        s.panel = 0;
+                        s.scenes = c.scene.animated();
                         s.checkpoint();
                         s.saved = c;
                         s.saved_pixels = p;
@@ -2544,6 +2895,21 @@ mod tests {
                 assert!(APP.with_borrow(|s| !s.testing && !s.held.iter().any(|v| *v)));
                 click(300, 38);
                 assert_eq!(APP.with_borrow(|s| s.tab), 0);
+                click(688, 95);
+                click(122, 491);
+                click(613, 457);
+                assert!(APP.with_borrow(|s| s.scenes && s.studio.scene.kind == 3));
+                SendMessageW(h, WM_KEYDOWN, 65, 30 << 16);
+                SendMessageW(h, WM_KEYDOWN, 65, (30 << 16) | (1 << 30));
+                SendMessageW(h, WM_KEYUP, 65, 30 << 16);
+                assert_eq!(
+                    APP.with_borrow(|s| s.events.hits.iter().filter(|e| e.id == 4).count()),
+                    1
+                );
+                APP.with_borrow_mut(|s| {
+                    s.pause(h);
+                    s.events.hits.clear();
+                });
             }
             DestroyWindow(h);
             UnregisterClassW(cls.lpszClassName, inst);
@@ -2554,11 +2920,14 @@ mod tests {
         let mut ids = std::collections::BTreeSet::new();
         for code in 0..512 {
             if let Some(id) = scan_key(code) {
-                assert!(actuation::adjustable(id));
+                assert!(layout().iter().any(|k| k.id == id));
                 assert!(ids.insert(id));
             }
         }
-        assert_eq!(ids.len(), 61);
+        assert_eq!(
+            ids.iter().filter(|id| actuation::adjustable(**id)).count(),
+            61
+        );
         assert_eq!(scan_key(30), Some(4));
         assert_eq!(scan_key(86), Some(100));
         assert_eq!(scan_key(0x11d), Some(228));
@@ -2568,7 +2937,10 @@ mod tests {
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
             APP.with_borrow_mut(|s| {
-                for tab in [1, 2, 3, 0, 0, 0, 0, 0] {
+                for page in 0usize..12 {
+                    let tab = [1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0][page];
+                    s.scenes = page >= 8;
+                    s.panel = page.saturating_sub(8);
                     if tab == 0 {
                         if s.brush.mode == 3 {
                             s.motion = true;
@@ -2590,6 +2962,7 @@ mod tests {
                 }
                 s.brush.mode = 0;
                 s.motion = false;
+                s.scenes = false;
                 s.action(null_mut(), Action::Group(1));
                 s.action(null_mut(), Action::Color(0xff0000));
                 assert_eq!(
@@ -2626,12 +2999,36 @@ fn render_review() {
         let old = SelectObject(dc, bmp);
         APP.with_borrow_mut(|s| {
             s.welcome();
+            let mut example = s.studio;
+            example.scene.base = 2;
+            example.scene.kind = 3;
+            example.scene.tint = 0xffbdec;
+            example.scene.radius = 16;
+            example.scene.idle = 1;
+            example.scene.timeout = 60;
+            example.scene.speed = 50;
+            example.scene.opacity = 85;
+            example.brightness = 64;
+            let file = example.encode(&[0; 640]);
+            assert_eq!(studio::Studio::decode(&file), Some((example, [0; 640])));
+            std::fs::write("target/Aurora Ripple.apexdesign", file).unwrap();
             let big = CreateCompatibleDC(null_mut());
             let large = CreateCompatibleBitmap(dc, W * 2, H * 2);
             let previous = SelectObject(big, large);
             s.status = "Offline design   ·   Example layout".into();
-            for i in [0, 1, 2, 3, 4, 5, 6, 7, 8] {
+            for i in 0..13 {
                 s.tab = i % 4;
+                if i >= 9 {
+                    s.scenes = true;
+                    s.tab = 0;
+                    s.panel = i - 9;
+                    s.studio.scene.kind = 3;
+                    s.studio.scene.base = if i == 12 { 8 } else { 2 };
+                    s.studio.scene.idle = 1;
+                    s.elapsed = 280;
+                    s.events.hit(0, 10);
+                    s.status = "Example scene   ·   Local preview".into();
+                }
                 if i == 7 {
                     s.status = "Example profiles".into();
                     for n in 1..=5 {
@@ -2661,8 +3058,12 @@ fn render_review() {
                     s.keys.group(true);
                     s.keys.target = 14;
                     s.keys.assign(14);
-                    s.status = "Example key test".into();
+                    s.status = "Simulated key test".into();
                     s.testing = true;
+                    s.test_clock =
+                        Instant::now().checked_sub(std::time::Duration::from_millis(1200));
+                    s.since[26] = 320;
+                    s.since[4] = 880;
                     s.held[26] = true;
                     s.held[4] = true;
                 }
