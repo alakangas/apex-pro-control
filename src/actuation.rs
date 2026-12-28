@@ -1,5 +1,66 @@
 //! Sparse primary actuation edits for the Nordic ISO board.
 //! Distances here are user choices, never unverified switch readings.
+/// GG 126 full-size labels. Keep unknown pairs intact, including sentinel values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Threshold {
+    pub high: u8,
+    pub low: u8,
+}
+
+const TABLE: [(u8, u8); 40] = [
+    (6, 6),
+    (6, 5),
+    (8, 6),
+    (10, 8),
+    (11, 10),
+    (13, 11),
+    (15, 13),
+    (18, 15),
+    (20, 18),
+    (23, 20),
+    (25, 23),
+    (28, 25),
+    (31, 28),
+    (35, 31),
+    (38, 35),
+    (42, 38),
+    (46, 42),
+    (50, 46),
+    (55, 50),
+    (59, 55),
+    (64, 59),
+    (70, 64),
+    (76, 70),
+    (82, 76),
+    (89, 82),
+    (96, 89),
+    (104, 96),
+    (113, 104),
+    (123, 113),
+    (133, 123),
+    (144, 133),
+    (156, 144),
+    (170, 156),
+    (184, 170),
+    (192, 184),
+    (200, 192),
+    (208, 200),
+    (217, 208),
+    (217, 210),
+    (217, 212),
+];
+impl Threshold {
+    pub fn from_tenths(value: u8) -> Option<Self> {
+        let &(high, low) = TABLE.get(value.checked_sub(1)? as usize)?;
+        Some(Self { high, low })
+    }
+    pub fn tenths(self) -> Option<u8> {
+        TABLE
+            .iter()
+            .position(|pair| *pair == (self.high, self.low))
+            .map(|i| i as u8 + 1)
+    }
+}
 pub const fn adjustable(id: usize) -> bool {
     matches!(id, 4..=40 | 42..=48 | 50..=57 | 100 | 224..=231 | 240)
 }
@@ -127,6 +188,41 @@ impl Default for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_conversion_table() {
+        let mut csv = String::from("millimetres,high_decimal,low_decimal\n");
+        for step in 1..=40 {
+            let pair = Threshold::from_tenths(step).unwrap();
+            assert_eq!(pair.tenths(), Some(step));
+            csv.push_str(&format!(
+                "{}.{},{},{}\n",
+                step / 10,
+                step % 10,
+                pair.high,
+                pair.low
+            ));
+        }
+        assert_eq!(
+            include_str!("../docs/primary-actuation.csv").replace("\r\n", "\n"),
+            csv
+        );
+        for (high, low, step) in [
+            (6, 6, 1),
+            (6, 5, 2),
+            (50, 46, 18),
+            (64, 59, 21),
+            (82, 76, 24),
+            (217, 212, 40),
+        ] {
+            assert_eq!(Threshold { high, low }.tenths(), Some(step));
+        }
+        for (high, low) in [(0, 0), (255, 255), (59, 64), (217, 209)] {
+            assert_eq!(Threshold { high, low }.tenths(), None);
+        }
+        assert_eq!(Threshold::from_tenths(0), None);
+        assert_eq!(Threshold::from_tenths(41), None);
+    }
     #[test]
     fn iso_keys() {
         let mut e = Editor::new();

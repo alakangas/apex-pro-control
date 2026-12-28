@@ -31,6 +31,10 @@ A stale window has been seen even with a 20 ms pause. The [reader](profile-reads
 
 ## Primary actuation
 
+[All 40 primary thresholds as CSV](primary-actuation.csv) · [Rust conversion](../src/actuation.rs)
+
+The full-size GG 126 configuration maps each displayed 0.1 mm step to a distinct pair. Inverse lookup requires both bytes. For example, 3.8, 3.9 and 4.0 mm all have high byte 217. Reject unknown pairs, even if GG labels them with its 1.8 mm fallback. The secondary disabled marker (255, 255) is not a primary value. The following three rows have additional observations on this board.
+
 The editor models 62 Nordic switch positions. GG's settings data includes 68 logical positions across layouts. A GG preview on this model used feature command 31 and a reported count of 71 entries, with usage, high and low values and three zero entries. This observation does not establish that the same fields can be copied into an onboard image.
 
 | Editor distance | High, decimal | Low, decimal | Evidence |
