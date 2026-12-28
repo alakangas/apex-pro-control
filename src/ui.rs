@@ -2687,7 +2687,7 @@ fn render_review() {
                 GdiFlush();
                 let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), (W * H * 4) as usize);
                 let mut data = format!("P6\n{W} {H}\n255\n").into_bytes();
-                for px in bytes.chunks_exact(4) {
+                for px in bytes.as_chunks::<4>().0 {
                     data.extend([px[2], px[1], px[0]])
                 }
                 std::fs::write(format!("target/ui{i}.ppm"), data).unwrap();
