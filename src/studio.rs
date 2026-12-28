@@ -293,7 +293,7 @@ impl Studio {
             let a = self.slot(i);
             if multi {
                 b.push(a.edge);
-                for chunk in a.triggers.chunks_exact(8) {
+                for chunk in a.triggers.as_chunks::<8>().0 {
                     b.push(
                         chunk
                             .iter()
