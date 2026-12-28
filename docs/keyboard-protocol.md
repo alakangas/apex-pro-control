@@ -40,7 +40,7 @@ The output request uses bytes 3 and 4 for slot (1–5) and family. Bytes 5–8 a
 
 | Family | Image length | Accepted version bytes | Interpreted fields |
 |---|---:|---|---|
-| 02 | 13,312 | 0F 00 | NUL-terminated ASCII name at image offset 2, capped at 16 bytes by the viewer |
+| 02 | 13,312 | 0F 00 | NUL-terminated ASCII name at image offset 2, capped at 24 bytes by the viewer |
 | 03 | 12,288 | 02 00, 03 00, 05 00 | Version only |
 
 A stale window has been seen even with a 20 ms pause. The [reader](profile-reads.md) compares repeated reads and refuses inconsistent results. No verified active-slot response or flash recovery command is available.
@@ -60,6 +60,8 @@ The editor models 62 Nordic switch positions. GG's settings data includes 68 log
 | 2.4 mm | 82 | 76 | Editor and cached values |
 
 The [ten legacy migration pairs](legacy-actuation.csv) are a separate exact mapping from GG 126 for this model. Legacy (high 49, low 46) maps to (50, 46), labelled 1.8 mm. Legacy (63, 58) maps to (64, 59), labelled 2.1 mm. The columns use decimal high then low throughout. Only apply the migration to fields positively identified as legacy thresholds. Preserve unknown pairs unchanged.
+
+GG 126 separates primary, meta and secondary bindings. Its editor limits active secondary bindings to eight and requires each secondary depth to exceed the corresponding primary depth. The snapshot reader conservatively applies that limit to enabled secondary thresholds. A threshold alone does not identify a binding. GG’s Restore Configuration action rebuilds factory defaults in the host database. It cannot establish a lossless onboard restore procedure.
 
 Do not interpolate this table. It reflects displayed settings rather than a measurement of physical switch travel. Verification must compare every logical threshold after a read, including Left GUI (E3), independently of the visible selection. A previous single-key edit through GG also changed that logical entry after reopening. Both profile families changed when the official editor saved. Never reuse read commands as writes or assume hidden fields can be regenerated from UI values.
 

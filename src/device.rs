@@ -8,6 +8,7 @@ pub enum Request {
         reapply: bool,
         map: Box<preview::Map>,
         expected_path: Vec<u8>,
+        stored: Option<profiles::StoredSlot>,
     },
     Slots,
     Firmware,
@@ -138,16 +139,25 @@ pub fn run(action: Request) -> Result<Reply, String> {
             if let Request::Preview {
                 map,
                 expected_path,
+                stored,
                 reapply,
             } = action
             {
                 if kbd != "4.16.8" || leds != "4.16.8" || expected_path != info.path().to_bytes() {
                     return Err("Keyboard or firmware changed. Reload the GG snapshot.".into());
                 }
+                if let Some(slot) = stored {
+                    let verified = profiles::inspect(&mut SlotReader(&device), slot.number)?;
+                    if verified.stored != slot {
+                        return Err(
+                            "Stored profile changed. No preview sent. Read slots again.".into()
+                        );
+                    }
+                }
                 conflicts()?;
                 device
                     .send_feature_report(&map.frame())
-                    .map_err(|_| "Preview result unknown. Check the keyboard in GG.")?;
+                    .map_err(|_| TRANSFER_UNCERTAIN)?;
                 if reapply {
                     return Ok(Reply::Reapplied);
                 }
@@ -303,6 +313,7 @@ fn physical_primary_preview() {
     let send = |data, reapply| {
         run(Request::Preview {
             expected_path: path.clone(),
+            stored: snapshot.stored,
             reapply,
             map: Box::new(data),
         })
@@ -314,3 +325,22 @@ fn physical_primary_preview() {
     }
     result.expect("Temporary transfer failed. Check original profile in GG.");
 }
+
+#[test]
+#[ignore = "requires five private links and exclusive access to a physical Apex Pro"]
+fn physical_link_reads() {
+    let dir = std::path::PathBuf::from(std::env::var_os("APEX_LINK_DIR").unwrap());
+    let Reply::Slots(slots) = run(Request::Slots).unwrap() else {
+        panic!("Expected slots")
+    };
+    assert_eq!(slots.len(), 5);
+    for slot in slots {
+        let n = slot.stored.number;
+        let bytes = std::fs::read(dir.join(format!("Slot-{n}.apexlink"))).unwrap();
+        let base = preview::Snapshot::paired(&bytes, slot.stored)
+            .expect("Stored profile differs from link");
+        assert_eq!(base.slot, n);
+    }
+}
+
+pub const TRANSFER_UNCERTAIN: &str = "Preview result unknown. Check the keyboard in GG.";

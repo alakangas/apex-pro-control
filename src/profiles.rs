@@ -75,13 +75,33 @@ pub fn read_image(
     Ok(data)
 }
 
+/// Identity of two complete, repeatable reads. This is not a live/active-slot indicator.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StoredSlot {
+    pub number: u8,
+    pub digest: [u8; 32],
+}
+impl StoredSlot {
+    fn new(number: u8, main: &[u8], secondary: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new()
+            .chain_update(b"APC1610-4.16.8")
+            .chain_update([number])
+            .chain_update(main)
+            .chain_update(secondary)
+            .finalize()
+            .into();
+        Self { number, digest }
+    }
+}
 #[derive(Debug)]
 pub struct Summary {
+    pub stored: StoredSlot,
     pub title: String,
     pub detail: String,
 }
 fn name(data: &[u8]) -> Option<String> {
-    let field = data.get(2..)?.iter().take(16);
+    let field = data.get(2..)?.iter().take(24);
     let mut text = String::new();
     for &value in field {
         if value == 0 {
@@ -107,6 +127,7 @@ pub fn inspect(reader: &mut impl Reader, slot: u8) -> Result<Summary, String> {
         ));
     }
     Ok(Summary {
+        stored: StoredSlot::new(slot, &images.0, &images.1),
         title: name(&images.0).unwrap_or_else(|| "Name unavailable".into()),
         detail: format!("Verified twice    /    Formats 15 + {}", images.1[0]),
     })
@@ -115,7 +136,7 @@ pub fn inspect(reader: &mut impl Reader, slot: u8) -> Result<Summary, String> {
 fn bounded_names() {
     assert_eq!(name(b"xxConfig 5\0trailing").as_deref(), Some("Config 5"));
     for invalid in [
-        b"xxvery long slot name\0".as_slice(),
+        b"xxvery long slot name with no end in field\0".as_slice(),
         b"xx\xff\0",
         b"xxA\nB\0",
         b"x",
@@ -233,6 +254,13 @@ mod stability {
             }
             Ok(())
         }
+    }
+    #[test]
+    fn link_covers_slot_and_both_images() {
+        let id = StoredSlot::new(1, &[1, 2], &[3, 4]);
+        assert_ne!(id, StoredSlot::new(2, &[1, 2], &[3, 4]));
+        assert_ne!(id, StoredSlot::new(1, &[1, 0], &[3, 4]));
+        assert_ne!(id, StoredSlot::new(1, &[1, 2], &[3, 0]));
     }
     #[test]
     fn reject_a_single_stale_byte() {

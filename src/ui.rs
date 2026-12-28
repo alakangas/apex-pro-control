@@ -37,6 +37,8 @@ enum Action {
     UnsetKeys,
     KeyUndo,
     ImportBase,
+    UseSlot(usize),
+    LinkSlot(usize),
     Preview(bool),
     Key(usize),
     Group(usize),
@@ -57,12 +59,14 @@ struct App {
     base: Option<(preview::Snapshot, Vec<u8>)>,
     keys: actuation::Editor,
     pending_preview: bool,
+    sending_preview: bool,
     tracking: bool,
     tab: usize,
     colors: Colors,
     selected: [bool; 256],
     pixels: [u8; 640],
     slots: Vec<profiles::Summary>,
+    links: Vec<Option<preview::Snapshot>>,
     status: String,
     controls: Vec<(Area, Action)>,
     focus: Option<usize>,
@@ -74,12 +78,12 @@ struct App {
 }
 thread_local! {
     static APP: RefCell<App> = const { RefCell::new(App {
-        keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false,
+        keys:actuation::Editor::new(),tracking:false,base:None,pending_preview:false, sending_preview:false,
         tab: 0,
         colors: [0x60baff; 256],
         selected: [true; 256],
         pixels: [0; 640],
-        slots:Vec::new(),
+        slots:Vec::new(),links:Vec::new(),
         status: String::new(),
         controls: Vec::new(),
         focus: None,
@@ -363,7 +367,7 @@ impl App {
     fn profiles(&mut self, p: &Paint) {
         p.label(
             (36, 136, 1000, 36),
-            "Onboard profiles     /     Read-only     /     Firmware 4.16.8",
+            "Onboard profiles     /     Read-only     /     Distances from linked GG snapshots",
             18,
             INK,
             false,
@@ -379,15 +383,34 @@ impl App {
                 false,
             );
             if let Some(slot) = self.slots.get(i) {
-                p.label((180, y, 525, 42), &slot.title, 18, INK, false);
-                p.label((710, y, 305, 42), &slot.detail, 16, DIM, false);
+                p.label((180, y, 234, 42), &slot.title, 18, INK, false);
+                p.label((420, y, 252, 42), &slot.detail, 15, DIM, false);
+                if let Some(Some(snap)) = self.links.get(i) {
+                    p.label((680, y, 115, 42), &snap.summary(), 17, MINT, true);
+                    self.button(
+                        p,
+                        (805, y + 3, 144, 36),
+                        "Edit actuation",
+                        Action::UseSlot(i),
+                        false,
+                    );
+                    self.button(p, (956, y + 3, 66, 36), "Link", Action::LinkSlot(i), false);
+                } else {
+                    self.button(
+                        p,
+                        (805, y + 3, 217, 36),
+                        "Link GG snapshot",
+                        Action::LinkSlot(i),
+                        false,
+                    );
+                }
             } else {
                 p.label((180, y, 760, 42), "Not read", 16, DIM, false);
             }
         }
         p.label(
             (36, 494, 540, 58),
-            "To switch, hold the OLED button for 4 seconds and choose Profiles.",
+            "Switch on the keyboard via Configs → Load Config.",
             16,
             DIM,
             false,
@@ -604,8 +627,18 @@ impl App {
         }
         if matches!(r, Request::Slots | Request::Detect) {
             self.slots.clear();
+            self.links.clear();
         }
-        self.status = if matches!(r, Request::Slots) {
+        self.sending_preview = matches!(r, Request::Preview { .. });
+        self.status = if matches!(
+            r,
+            Request::Preview {
+                stored: Some(_),
+                ..
+            }
+        ) {
+            "Checking the stored slot before sending…".into()
+        } else if matches!(r, Request::Slots) {
             "Reading all five slots twice… Keep GG closed and the keyboard connected.".into()
         } else {
             "Checking USB…".into()
@@ -623,6 +656,7 @@ impl App {
         let Some((t, rx)) = &self.job else { return };
         match rx.try_recv() {
             Ok(Ok(device::Reply::Slots(slots))) => {
+                self.links = slots.iter().map(|slot| read_link(slot.stored)).collect();
                 self.slots = slots;
                 self.status =
                     "Verified two matching reads per slot. Active slot is unknown.".into();
@@ -632,9 +666,17 @@ impl App {
                 self.status =
                     "Snapshot sent. Verify the setting on the keyboard. No profile saved.".into();
             }
-            Ok(Ok(device::Reply::Message(s))) => self.status = s,
+            Ok(Ok(device::Reply::Message(s))) => {
+                self.pending_preview |= self.sending_preview;
+                self.status = s;
+            }
             Ok(Err(e)) => {
-                self.base = None;
+                self.slots.clear();
+                self.links.clear();
+                self.pending_preview |= e == device::TRANSFER_UNCERTAIN;
+                if !self.pending_preview {
+                    self.base = None;
+                }
                 self.status = e
             }
             Err(mpsc::TryRecvError::Empty) if t.elapsed().as_secs() < 24 => return,
@@ -646,6 +688,7 @@ impl App {
                 return;
             }
         }
+        self.sending_preview = false;
         self.job = None;
         unsafe {
             KillTimer(h, 1);
@@ -669,6 +712,42 @@ impl App {
             Action::Track => (),
             Action::SetKeys => self.keys.assign(self.keys.target),
             Action::UnsetKeys => self.keys.assign(0),
+            Action::UseSlot(i) => {
+                if self.pending_preview || self.job.is_some() {
+                    self.status = "Finish your current operation before switching.".into();
+                    return;
+                }
+                let Some(Some(snap)) = self.links.get(i) else {
+                    return;
+                };
+                match device::identity() {
+                    Ok(id) => {
+                        self.base = Some((snap.clone(), id));
+                        self.tab = 2;
+                        self.focus = None;
+                        if self.keys.draft.edits().next().is_some() {
+                            self.status =
+                                "Linked snapshot loaded. Your staged edits are still present."
+                                    .into();
+                            return;
+                        }
+                        self.keys = actuation::Editor::new();
+                        self.keys.target = snap.value(4).unwrap_or(20);
+                        self.status = format!(
+                            "Linked Config {}. Confirm the active slot on the OLED before previewing.",
+                            snap.slot
+                        );
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            Action::LinkSlot(i) => unsafe {
+                if self.pending_preview || self.job.is_some() {
+                    self.status = "Finish your current operation before linking.".into();
+                    return;
+                }
+                PostMessageW(h, WM_APP + 5, i, 0);
+            },
             Action::ImportBase => unsafe {
                 if self.job.is_none() {
                     PostMessageW(h, WM_APP + 3, 0, 0);
@@ -779,9 +858,12 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
         WM_TIMER => APP.with_borrow_mut(|s| s.poll(h)),
         n if n == WM_APP + 1 => file_dialog(h, wp != 0),
         n if n == WM_APP + 2 => bitmap_dialog(h),
-        n if n == WM_APP + 3 => import_base(h),
+        n if n == WM_APP + 3 => import_base(h, None),
+        n if n == WM_APP + 5 => import_base(h, Some(wp)),
         n if n == WM_APP + 4 => confirm_preview(h, wp != 0),
         WM_DEVICECHANGE => APP.with_borrow_mut(|s| {
+            s.slots.clear();
+            s.links.clear();
             if s.base.take().is_some() {
                 s.status =
                     "Device change detected. Reload the snapshot and check the active slot.".into();
@@ -896,7 +978,7 @@ unsafe extern "system" fn window(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> L
             s.drawing = None;
             s.tracking = false;
         }),
-        WM_CLOSE if APP.with_borrow(|s| s.pending_preview) => {
+        WM_CLOSE if APP.with_borrow(|s| s.pending_preview || s.sending_preview) => {
             if MessageBoxW(
                 h,
                 w!(
@@ -1035,7 +1117,7 @@ unsafe fn file_dialog(h: HWND, save: bool) {
         } else {
             use std::io::Read;
             let mut bytes = Vec::new();
-            match std::fs::File::open(path).and_then(|f| f.take(2048).read_to_end(&mut bytes)) {
+            match std::fs::File::open(path).and_then(|f| f.take(2049).read_to_end(&mut bytes)) {
                 Ok(_) if keys => match actuation::Draft::decode(&bytes) {
                     Some(draft) => {
                         s.keys.replace(draft);
@@ -1108,7 +1190,26 @@ unsafe fn bitmap_dialog(h: HWND) {
 }
 
 // The modal prompts are outside the RefCell borrow: Windows may reenter the window proc.
-unsafe fn import_base(h: HWND) {
+fn link_path(slot: u8) -> Option<std::path::PathBuf> {
+    Some(
+        std::env::current_exe()
+            .ok()?
+            .parent()?
+            .join("Profiles")
+            .join(format!("Slot-{slot}.apexlink")),
+    )
+}
+fn read_link(stored: profiles::StoredSlot) -> Option<preview::Snapshot> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(link_path(stored.number)?)
+        .ok()?
+        .take(2304)
+        .read_to_end(&mut data)
+        .ok()?;
+    preview::Snapshot::paired(&data, stored)
+}
+unsafe fn import_base(h: HWND, index: Option<usize>) {
     use std::io::Read;
     use std::os::windows::ffi::OsStringExt;
     if APP.with_borrow(|s| s.pending_preview && s.base.is_some()) {
@@ -1136,9 +1237,59 @@ unsafe fn import_base(h: HWND) {
     );
     let mut bytes = Vec::new();
     let snap = std::fs::File::open(path)
-        .and_then(|f| f.take(2048).read_to_end(&mut bytes))
+        .and_then(|f| f.take(2049).read_to_end(&mut bytes))
         .ok()
+        .filter(|_| bytes.len() <= 2048)
         .and_then(|_| preview::Snapshot::parse(&bytes));
+    if let Some(i) = index {
+        let Some(stored) = APP.with_borrow(|s| s.slots.get(i).map(|p| p.stored)) else {
+            return;
+        };
+        let Some(data) = preview::Snapshot::pair(&bytes, stored) else {
+            APP.with_borrow_mut(|s| {
+                s.status = "Snapshot does not match the slot number or format.".into()
+            });
+            return;
+        };
+        let Some(snapshot) = snap else { return };
+        let Some(path) = link_path(stored.number) else {
+            return;
+        };
+        let msg = format!(
+            "Link Config {} ({}) exported {} to this stored slot?\n\nConfirm these settings match the keyboard. This replaces any previous local link. No keyboard changes.",
+            snapshot.slot,
+            snapshot.summary(),
+            snapshot.exported
+        );
+        if MessageBoxW(
+            h,
+            wide(&msg).as_ptr(),
+            w!("Confirm local snapshot"),
+            MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING,
+        ) != IDYES
+        {
+            return;
+        }
+        APP.with_borrow_mut(|s| {
+            if s.slots.get(i).map(|p| p.stored) != Some(stored) {
+                return;
+            }
+            s.status = match std::fs::create_dir_all(path.parent().unwrap())
+                .and_then(|_| std::fs::write(&path, data))
+            {
+                Ok(()) => {
+                    s.links[i] = read_link(stored);
+                    if s.links[i].is_some() {
+                        "Linked locally. Editing never selects a slot on the keyboard.".into()
+                    } else {
+                        "Cannot verify saved link.".into()
+                    }
+                }
+                Err(e) => format!("Unable to save link next to the executable: {e}"),
+            };
+        });
+        return;
+    }
     APP.with_borrow_mut(|s| {
         s.base = None;
         s.status = match snap {
@@ -1195,6 +1346,7 @@ fn pending_preview(s: &mut App, reapply: bool) -> Option<(String, Vec<u8>, previ
             keys.join(" ")
         ));
     }
+    msg.push_str(&format!("\n{}\n", b.secondary_note()));
     let v = b.value(227)?;
     msg.push_str(&format!("\nLeft Win (E3) uses the file value {}.{} mm. 31 and 87–8B are regional positions. E0–E7 are modifiers.\n\n",v/10,v%10));
     msg.push_str(if reapply{"Reapply this full GG snapshot? This cannot verify physical restoration."}else{"Send these temporary settings? Reapply the same snapshot before switching slots. No onboard save."});
@@ -1214,14 +1366,12 @@ unsafe fn confirm_preview(h: HWND, reapply: bool) {
     }
     APP.with_borrow_mut(|s| {
         if s.base.as_ref().is_some_and(|(_, path)| *path == id) {
-            if !reapply {
-                s.pending_preview = true;
-            }
             s.submit(
                 h,
                 Request::Preview {
                     reapply,
                     expected_path: id,
+                    stored: s.base.as_ref().and_then(|(base, _)| base.stored),
                     map: Box::new(map),
                 },
             );

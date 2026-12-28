@@ -18,11 +18,19 @@ python tools/export_thresholds.py "$HOME\Documents\typing.apexbase"
 ```
 
 3. To export a different cached slot, add `--slot 5` (or any number from 1 to 5) and choose a new destination. This does not select a slot on the keyboard.
-4. Keep the resulting file private. The timestamp is the export time. The file records the cached slot, device, firmware and all 68 pairs. It is not a keyboard backup. Re-export if you change the profile. Never use a snapshot from another keyboard.
+4. Keep the resulting file private. The timestamp is the export time. The file records the cached slot, device, firmware and 68 primary and secondary threshold pairs. It is not a keyboard backup. Re-export if you change the profile. Never use a snapshot from another keyboard.
+
+## Link a snapshot to a slot
+
+Exit competing controllers. Choose **Profiles → Read all slots** and then **Link GG snapshot** on the matching row. Check the source, slot and export time carefully. Only link a snapshot you know matches the stored configuration. The app can check whether the stored bytes change after linking, but cannot independently establish that the initial GG values were correct.
+
+Choose **Edit actuation** to use that snapshot. Any staged edits carry over, so review them before previewing. Select the same config via **Configs → Load Config** on the OLED. A linked preview and reapply each require a fresh double read of both stored images. A mismatch blocks the transfer. Recheck the board and export again if the configuration changed. The direct **Load GG snapshot** option skips the stored-image check.
+
+Version 2 exports include secondary thresholds. The editor accepts up to eight enabled entries and blocks a primary change that reaches or exceeds a secondary threshold. Version 1 files lack these fields. Only use them if you have verified that secondary actuation is disabled. Preview sends primary thresholds only.
 
 ## Temporary test
 
-Exit GG, Engine, Prism and other controllers. In **Actuation**, use **Load GG snapshot**. Inspect the grey cached values and highlighted local edits. The keyboard's active configuration must still match the source. The build cannot detect a change made via the OLED. Do not switch profiles, disconnect USB or start another controller during a test.
+Exit GG, Engine, Prism and other controllers. Open the linked slot as above or use **Actuation → Load GG snapshot** for a standalone file. Inspect the grey cached values and highlighted local edits. The keyboard's active configuration must still match the source. The build cannot detect a change made via the OLED. Do not switch profiles, disconnect USB or start another controller during a test.
 
 **Temporary preview** opens a confirmation showing the complete intended map. Check the slot and values before accepting. Six regional entries are retained, and a change to the left Windows key is blocked because GG has exhibited inconsistent handling of that position. If All 62 includes a change to that key, select left Windows and clear its edit first.
 

@@ -2,6 +2,10 @@
 
 A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size keyboard** (USB 1038:1610). Native Rust and Win32. Nordic ISO layout. No installer, background service, account, network access or automatic startup.
 
+## Linked profiles
+
+With GG and Prism closed, choose **Profiles → Read all slots**. Use **Link GG snapshot** once per slot with a [matching export](docs/actuation.md). On subsequent reads, **Edit actuation** appears for matching slots. The app displays cached distances and checks the stored profile again before sending a temporary preview. Select the corresponding config on the keyboard first. Keep the private Profiles folder beside the executable when upgrading.
+
 ## Current source
 
 - In **Actuation**, select one or several keys, set a target in 0.1 mm steps and click **Set selected keys**. Ctrl-click adds keys. Use the arrow keys to fine-tune the target. Save and reopen a sparse local `.apexkeys` draft. Unassigned keys stay untouched. [Experimental temporary preview](docs/actuation.md) requires a complete GG snapshot and explicit confirmation. Preview 1 predates this feature.

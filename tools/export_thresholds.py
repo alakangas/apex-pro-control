@@ -35,17 +35,20 @@ def export(database, destination, slot=None):
     guid = profile["guid"]["bytes"]
     if len(guid) != 16 or any(guid[:-1]) or guid[-1] not in range(1, 6):
         raise ValueError("Cannot identify a numbered onboard profile")
-    keys = profile["hall_thresholds"]["keys"]
-    values = sorted((k["hid"], k["h"], k["l"]) for k in keys)
-    if [v[0] for v in values] != USAGES or not all(
-        type(n) is int and 0 <= n <= 255 for row in values for n in row
-    ):
-        raise ValueError("Unexpected primary threshold map")
+    def table(key):
+        rows = sorted((k["hid"], k["h"], k["l"]) for k in profile[key]["keys"])
+        if [v[0] for v in rows] != USAGES or not all(
+            type(n) is int and 0 <= n <= 255 for row in rows for n in row
+        ):
+            raise ValueError(f"Unexpected {key} map")
+        return rows
+    values = table("hall_thresholds")
+    secondary = table("second_actuation_thresholds")
     with destination.open("x", encoding="ascii", newline="") as output:
-        output.write("APC1610-GG-PRIMARY-v1\n")
+        output.write("APC1610-GG-PRIMARY-v2\n")
         output.write(f"1038:1610,4.16.8,{guid[-1]},{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}\n")
-        for usage, high, low in values:
-            output.write(f"{usage},{high},{low}\n")
+        for (usage, high, low), (_, second_high, second_low) in zip(values, secondary):
+            output.write(f"{usage},{high},{low},{second_high},{second_low}\n")
     print(f"Cached profile {name!r} exported. This is not a live hardware reading.")
 
 

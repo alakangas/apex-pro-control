@@ -121,13 +121,17 @@ pub struct Snapshot {
     pub slot: u8,
     pub exported: String,
     original: Map,
+    secondary: Option<Vec<(u8, u8)>>,
+    pub stored: Option<crate::profiles::StoredSlot>,
 }
 impl Snapshot {
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let mut lines = std::str::from_utf8(bytes).ok()?.lines();
-        if lines.next()? != "APC1610-GG-PRIMARY-v1" {
-            return None;
-        }
+        let mut secondary = match lines.next()? {
+            "APC1610-GG-PRIMARY-v1" => None,
+            "APC1610-GG-PRIMARY-v2" => Some(Vec::new()),
+            _ => return None,
+        };
         let mut details = lines.next()?.strip_prefix("1038:1610,4.16.8,")?.split(',');
         let slot = details.next()?.parse().ok()?;
         let exported = details.next()?;
@@ -162,7 +166,25 @@ impl Snapshot {
                 high: byte()?,
                 low: byte()?,
             };
-            pair.tenths()?;
+            let primary = pair.tenths()?;
+            if let Some(keys) = &mut secondary {
+                let second = Threshold {
+                    high: byte()?,
+                    low: byte()?,
+                };
+                if second
+                    != (Threshold {
+                        high: 255,
+                        low: 255,
+                    })
+                {
+                    let depth = second.tenths()?;
+                    if depth <= primary || keys.len() >= 8 {
+                        return None;
+                    }
+                    keys.push((id, depth));
+                }
+            }
             if fields.next().is_some() {
                 return None;
             }
@@ -173,7 +195,47 @@ impl Snapshot {
             slot,
             exported: exported.to_string(),
             original,
+            secondary,
+            stored: None,
         })
+    }
+    /// Links are local consistency checks. Never accept device commands from a file.
+    pub fn pair(bytes: &[u8], stored: crate::profiles::StoredSlot) -> Option<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        let snap = Self::parse(bytes)?;
+        if snap.slot != stored.number || bytes.len() > 2048 {
+            return None;
+        }
+        let mut data = b"APC1610-link-v1".to_vec();
+        data.extend(stored.digest);
+        data.extend(bytes);
+        let checksum = Sha256::digest(&data);
+        data.extend(checksum);
+        Some(data)
+    }
+    pub fn paired(bytes: &[u8], stored: crate::profiles::StoredSlot) -> Option<Self> {
+        let body = bytes.strip_prefix(b"APC1610-link-v1")?;
+        let source = body.get(32..body.len().checked_sub(32)?)?;
+        if Self::pair(source, stored)? != bytes {
+            return None;
+        }
+        let mut snap = Self::parse(source)?;
+        snap.stored = Some(stored);
+        Some(snap)
+    }
+    pub fn summary(&self) -> String {
+        let mut values = self
+            .original
+            .records()
+            .filter_map(|(_, pair)| pair.tenths());
+        let Some(first) = values.next() else {
+            return "Unavailable".into();
+        };
+        if values.all(|v| v == first) {
+            format!("{}.{} mm", first / 10, first % 10)
+        } else {
+            "Mixed".into()
+        }
     }
     pub fn value(&self, usage: usize) -> Option<u8> {
         self.original
@@ -182,10 +244,29 @@ impl Snapshot {
             .1
             .tenths()
     }
+    pub fn secondary_note(&self) -> String {
+        match &self.secondary {
+            None => {
+                "Legacy snapshot. Confirm secondary actuation is disabled before previewing.".into()
+            }
+            Some(v) => format!("{} secondary thresholds in the snapshot.", v.len()),
+        }
+    }
     pub fn prepare(&self, edits: Option<&Draft>) -> Result<Map, String> {
         let Some(draft) = edits else {
             return Ok(self.original.clone());
         };
+        if let Some(keys) = &self.secondary {
+            for &(id, depth) in keys {
+                if draft.tenths(id as usize).is_some_and(|p| p >= depth) {
+                    return Err(format!(
+                        "Key {id:02X}: choose a primary distance below {}.{} mm.",
+                        depth / 10,
+                        depth % 10
+                    ));
+                }
+            }
+        }
         let changed = self.original.edited(draft)?;
         if changed == self.original {
             return Err("Set a different distance on at least one key.".into());
@@ -209,6 +290,45 @@ mod snapshot_tests {
             s.push_str(&format!("{id},50,46\n"));
         }
         s
+    }
+    #[test]
+    fn links_bind_both_images_and_snapshot() {
+        use crate::profiles::StoredSlot;
+        let slot = StoredSlot {
+            number: 5,
+            digest: [42; 32],
+        };
+        let mut bytes = Snapshot::pair(sample().as_bytes(), slot).unwrap();
+        assert_eq!(Snapshot::paired(&bytes, slot).unwrap().summary(), "1.8 mm");
+        for bad in [
+            StoredSlot { number: 4, ..slot },
+            StoredSlot {
+                digest: [21; 32],
+                ..slot
+            },
+        ] {
+            assert!(Snapshot::paired(&bytes, bad).is_none());
+        }
+        for i in 0..bytes.len() {
+            assert!(Snapshot::paired(&bytes[..i], slot).is_none());
+        }
+        bytes[90] ^= 1;
+        assert!(Snapshot::paired(&bytes, slot).is_none());
+    }
+    #[test]
+    fn secondary_constraints() {
+        let plain = sample()
+            .replace("PRIMARY-v1", "PRIMARY-v2")
+            .replace(",50,46\n", ",50,46,255,255\n");
+        let with_n = |n| plain.replacen("255,255", "64,59", n);
+        assert!(Snapshot::parse(with_n(9).as_bytes()).is_none());
+        assert!(Snapshot::parse(plain.replacen("255,255", "50,46", 1).as_bytes()).is_none());
+        let eight = Snapshot::parse(with_n(8).as_bytes()).unwrap();
+        let mut e = crate::actuation::Editor::new();
+        e.assign(21);
+        assert!(eight.prepare(Some(&e.draft)).is_err());
+        e.assign(20);
+        assert!(eight.prepare(Some(&e.draft)).is_ok());
     }
     #[test]
     fn reject_corrupt_snapshots() {

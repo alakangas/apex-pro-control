@@ -12,6 +12,10 @@ The independent investigation compared two complete reads of all five slots. Bot
 - Compare both complete passes, discard all results on any failure. Display only bounded printable ASCII names from offset two of family 02. Unsupported names remain unavailable. Raw slot contents stay in memory and are discarded after inspection.
 - No write or profile-selection commands. A read is not a restorable backup. The list is a snapshot and can become stale when changing profiles or reconnecting.
 
+## Local snapshot links
+
+The optional Profiles/Slot-N.apexlink file beside the executable contains a format marker, a SHA-256 fingerprint of the numbered slot and both complete images, a private GG threshold export and a checksum of the preceding data. The checks detect accidental changes. They do not authenticate files. Use only your own exports. Remove the corresponding file to unlink a slot. The next **Read all slots** hides the editing shortcut if the link is missing, corrupt or stale. Changing the active slot alone can leave all stored images unchanged.
+
 ## Tests
 
-Run `cargo test --locked` without hardware. For an explicit physical check with GG and other controllers exited, `cargo test --locked physical_slot_reads -- --ignored` reads all slots. A separate `physical_display` test reads firmware, temporarily changes the lighting and returns control to the keyboard. Do not run physical checks concurrently.
+Run `cargo test --locked` without hardware. For an explicit physical check with GG and other controllers exited, `cargo test --locked physical_slot_reads -- --ignored` reads all slots. A separate `physical_display` test reads firmware, temporarily changes the lighting and returns control to the keyboard. Set APEX_LINK_DIR to the private Profiles directory and run `cargo test --locked physical_link_reads -- --ignored` to check five existing links against fresh reads. Do not run physical checks concurrently.
