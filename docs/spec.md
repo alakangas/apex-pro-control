@@ -82,3 +82,7 @@ Specify reaction duration and onset delay in milliseconds. Preserve the existing
 ## Hardware preview
 
 Offer a session-only choice of Smooth or Hardware on the lighting layout. Hardware shows the host design at the most recent nominal 30 ms firmware colour calculation. Keep event timestamps and running USB animation continuous. Use a user-adjustable 0–29 ms alignment offset to demonstrate sample loss, retain timed events for the last sample, and allow stepping by one hardware interval. At the start of playback, show the initial lighting without reactions until the first eligible sample. Update the displayed still when paused. Explain that the view estimates colour sampling only. Do not invent a mapping of scan rows, USB latency or synchronization with the physical controller. Preserve the animation catalogue, recipe editor, design format and device protocol.
+
+## RGB Studio
+
+The [RGB editor specification](rgb-editor.md) defines the document model, authoring workflows, compatibility and acceptance tests.

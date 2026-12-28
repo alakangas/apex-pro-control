@@ -12,3 +12,5 @@ Each phase has an exit criterion. Research may continue independently of work on
 ## Decision points
 
 If a control has only an onboard shortcut, explain it in the UI. Do not simulate physical switch behaviour in software. If storage cannot be verified, ship clearly labelled session controls. Leave GG installed during validation. Before any eventual removal check audio defaults and that onboard profiles meet the owner's needs.
+
+The [RGB Studio delivery plan](rgb-editor.md#delivery-sequence-and-gates) expands lighting into independently testable milestones.
