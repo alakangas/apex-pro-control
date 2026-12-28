@@ -60,3 +60,7 @@ Support one to four ordered scenes above the painted layers. Each has separate b
 Read all five Hall banks sequentially with one outstanding request and show only complete sweeps. Keep the existing foreground session limit and fail closed on unexpected input. Display only mapped Nordic switches. Capture stable released and comfortable full-press medians per key. Persist only explicitly saved anchors locally by keyboard identity and firmware. Reject stale baselines. Show the excess signal above that fixed reference separately in counts. Keep individual reset available. Never infer pressure, wear or stored actuation changes from signal amplitude.
 
 Support blend modes for the spatial effect of each scene, preserving masks and independent reaction blending. Keep legacy designs readable and share one renderer for previews and playback.
+
+## Physical lighting preview
+
+Project the Nordic board procedurally from key pitch, cap dimensions and an adjustable viewing angle. Cache light-independent shape and shading data, then colour it from the same RGB frame used by playback. Include the stepped ISO Return, original function-row spacing, OLED and roller. Keep label visibility, hover, selection, paint sampling and drag selection aligned at every angle. A flat editing mode remains available. This is a local visual preference and must not change recipe coordinates, design files, device output or USB activity.

@@ -129,16 +129,12 @@ impl App {
             tint,
             true,
         );
-        self.button(
-            p,
+        p.label(
             (695, 638, 111, 41),
-            if self.glow {
-                "Key labels"
-            } else {
-                "Full colour"
-            },
-            Action::Glow,
-            self.glow,
+            if live { "USB live" } else { "Local only" },
+            15,
+            if live { MINT } else { DIM },
+            true,
         );
         self.button(
             p,

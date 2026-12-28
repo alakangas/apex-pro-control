@@ -6,6 +6,10 @@ A portable Windows 11 configurator for the **SteelSeries Apex Pro 2019 full-size
 
 ## Lighting studio
 
+Scroll over the keyboard or use **− / +** to tilt from 0° to 55°. Click the angle to reset to 40°. **Full colour** fills the key tops. **Black caps** restores the translucent skirt and lit legends. Both views use the same positions and selection. These session controls leave the saved design and keyboard output unchanged. [Full-colour example](docs/full-colour.png) · [Dimensions and approximations](docs/sources.md#physical-keyboard-preview)
+
+For a cool white wash with cyan and lilac edges, select **All → Presets → Frost**. [Frost preview](docs/frost.png)
+
 Select keys by clicking or dragging. Hold Ctrl to toggle a region. **Select same** expands a single colour to matching keys. Right-click a key to sample its displayed colour. Hover over a swatch or preset to try it locally, then click to paint. **Fill selection** reuses the current brush. Choose either colour in a linear or radial gradient to edit that stop.
 
 Paint Base, Accent and Top independently. The eye hides a layer. Erase reveals lower layers and black turns the selected LEDs off at full opacity. Layer opacity changes the blend. Overall brightness scales the final RGB frame. Save design stores the painted layers, timing and OLED pixels together. Preview 9 opens versions 1 through 7. Custom scene blending uses version 7. Layered designs and custom triggers otherwise use version 6. Simpler designs still save as version 5. A legacy media-button gradient origin maps to the adjacent numpad minus key.

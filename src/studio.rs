@@ -46,7 +46,7 @@ pub struct Brush {
     pub direction: usize,
     pub preset: usize,
 }
-pub const PALETTES: [(&str, [u32; 7]); 6] = [
+pub const PALETTES: [(&str, [u32; 7]); 8] = [
     (
         "Prism",
         [
@@ -81,6 +81,18 @@ pub const PALETTES: [(&str, [u32; 7]); 6] = [
         "Bloom",
         [
             0x782fac, 0xba49e6, 0xea68ef, 0xfc98d7, 0xffc7ea, 0xe29aff, 0xa482ff,
+        ],
+    ),
+    (
+        "Frost",
+        [
+            0xa3e8ff, 0xd1faff, 0xd5e6ff, 0xd9d3ff, 0xbbefff, 0xc0cbff, 0xe29cff,
+        ],
+    ),
+    (
+        "Copper",
+        [
+            0x6a191d, 0xc7441d, 0xff8849, 0xffdfa1, 0xf79354, 0xc74519, 0x6b1819,
         ],
     ),
 ];
